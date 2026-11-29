@@ -53,3 +53,10 @@ path = "fuzz_targets/exit_sign.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "deadline_confirmation"
+path = "fuzz_targets/deadline_confirmation.rs"
+test = false
+doc = false
+bench = false

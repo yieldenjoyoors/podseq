@@ -240,6 +240,20 @@ endpoint. If settlement keeps advancing while a pending entry's deadline is
 long past, the block timestamps committed in the Walrus blobs disagree with the
 values passed to `settle`, which is an attributable equivocation.
 
+### Fuzzing the read protocol
+
+`deadline_confirmation` (in `fuzz/`, libFuzzer + ASan) drives the monitor's
+whole read protocol — snapshot reads, the oldest-entry read, and confirmation
+reads — against an independent model of the documented loop, over scripted
+chain states that change between every transport call. The seed corpus pins the
+outcomes that matter: a confirmed halt, a halt standing across a submit-only
+race (a submit moves `next_nonce`, which a confirmation must ignore), a settle
+landing between reads ending `Active`, three invalidating confirms ending
+`InconsistentSnapshot` — never a false halt — and a past-deadline witness
+confirmed as `Violated`. A differential failure means the implementation or
+this page drifted: wrong fields compared, a confirm on a non-halted verdict, a
+wrong attempt bound, or an unconfirmed halt asserted.
+
 ## Open work
 
 - None left in the composition itself: the exit queue now works end to
