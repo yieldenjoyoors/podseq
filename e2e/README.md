@@ -130,10 +130,13 @@ run re-runs it as blocking to catch silent regressions on `main`. See
 ## Startup evidence
 
 Every `FullStack::start` measures its phases (wallet prep, client-config
-fetch, faucet funding, compose up, Reth RPC/engine readiness, Walrus daemon
-readiness) and writes them to `e2e-logs/<project>/phase-timing.txt` next to
-this crate (override the directory with `PODSEQ_E2E_LOG_DIR`). On any startup
-failure the compose logs join them as `compose-logs.txt`. The CI job uploads
-the directory as the `e2e-fullstack-evidence` artifact on every run, so a red
-or timed-out job is diagnosable from the artifact even when the job log is not
-readable.
+fetch, faucet funding, image pull, compose up, Reth RPC/engine readiness,
+Walrus daemon readiness) and writes them to `e2e-logs/<project>/phase-timing.txt`
+next to this crate (override the directory with `PODSEQ_E2E_LOG_DIR`). On any
+startup failure the compose logs join them as `compose-logs.txt`. Both stack
+images are pulled explicitly before `compose up` (the `image-pull` phase), so a
+registry failure names itself; a failed `compose up` writes its full stdout and
+stderr plus `docker compose ps -a` to `compose-up-output.txt`. The CI job
+uploads the directory as the `e2e-fullstack-evidence` artifact on every run, so
+a red or timed-out job is diagnosable from the artifact even when the job log
+is not readable.

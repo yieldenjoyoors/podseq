@@ -167,6 +167,73 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
+/// Formats the failure message for a `docker compose up` / `docker pull`
+/// run: both streams, labeled. Compose v2 writes its errors to stdout, so a
+/// stderr-only message reads as empty — exactly the blind spot the startup
+/// annotations showed (2026-11-29: the annotation carried the bail line and
+/// nothing after it).
+fn compose_failure_message(what: &str, code: i32, stdout: &str, stderr: &str) -> String {
+    let mut msg = format!("{what} failed ({code}):");
+    if !stdout.trim().is_empty() {
+        msg.push_str("\n--- stdout ---\n");
+        msg.push_str(stdout.trim_end());
+    }
+    if !stderr.trim().is_empty() {
+        msg.push_str("\n--- stderr ---\n");
+        msg.push_str(stderr.trim_end());
+    }
+    msg
+}
+
+/// The images the full stack needs, in pull order (reth is the large one).
+fn pull_plan() -> Vec<&'static str> {
+    vec![RETH_IMAGE, walrus::WALRUS_IMAGE]
+}
+
+/// Runs `docker pull` for each stack image ahead of `compose up`, so a
+/// registry failure names itself in its own phase record with its own
+/// captured output instead of dissolving into a slow `compose up` blob.
+async fn pre_pull_images(project: &str, workdir: &Path) -> Result<()> {
+    for image in pull_plan() {
+        let output = tokio::process::Command::new("docker")
+            .args(["pull", "--quiet", image])
+            .current_dir(workdir)
+            .output()
+            .await
+            .context("running docker pull")?;
+        if !output.status.success() {
+            let msg = compose_failure_message(
+                &format!("docker pull {image}"),
+                output.status.code().unwrap_or(-1),
+                &String::from_utf8_lossy(&output.stdout),
+                &String::from_utf8_lossy(&output.stderr),
+            );
+            let _ = write_evidence(&resolve_log_dir(project), "image-pull-output.txt", &msg);
+            bail!("{msg}");
+        }
+    }
+    Ok(())
+}
+
+/// Best-effort `docker compose ps -a` text for the evidence dir ("" when the
+/// command itself fails).
+fn compose_ps_all(project: &str, workdir: &Path) -> String {
+    std::process::Command::new("docker")
+        .args([
+            "compose",
+            "-p",
+            project,
+            "-f",
+            "docker-compose.yml",
+            "ps",
+            "-a",
+        ])
+        .current_dir(workdir)
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default()
+}
+
 async fn compose_up(project: &str, workdir: &Path) -> Result<()> {
     // `docker compose up` is detached; we then poll for readiness separately so a
     // slow image pull in CI does not look like a failure.
@@ -187,11 +254,24 @@ async fn compose_up(project: &str, workdir: &Path) -> Result<()> {
         .context("running docker compose up")?;
 
     if !output.status.success() {
-        bail!(
-            "docker compose up failed ({}):\n{}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
+        let msg = compose_failure_message(
+            "docker compose up",
+            output.status.code().unwrap_or(-1),
+            &String::from_utf8_lossy(&output.stdout),
+            &String::from_utf8_lossy(&output.stderr),
         );
+        let ps = compose_ps_all(project, workdir);
+        let evidence = if ps.is_empty() {
+            msg.clone()
+        } else {
+            format!("{msg}\n\n--- docker compose ps -a ---\n{ps}")
+        };
+        let _ = write_evidence(
+            &resolve_log_dir(project),
+            "compose-up-output.txt",
+            &evidence,
+        );
+        bail!("{msg}");
     }
     Ok(())
 }
@@ -428,6 +508,11 @@ volumes:
         .await;
         phases.push(timer.finish());
         early_failure(&project, &phases, funding).context("funding the walrus daemon wallet")?;
+
+        let timer = PhaseTimer::start("image-pull");
+        let pulled = pre_pull_images(&project, &workdir).await;
+        phases.push(timer.finish());
+        early_failure(&project, &phases, pulled).context("pulling the stack images")?;
 
         let timer = PhaseTimer::start("compose-up");
         let up = compose_up(&project, &workdir).await;
@@ -1247,6 +1332,46 @@ fn failure_annotation(phases: &[PhaseRecord], err: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    // --- compose bring-up diagnosability (2026-11-29) ---
+
+    #[test]
+    fn compose_failure_message_carries_stdout() {
+        // compose v2 writes its errors to stdout; a message that drops it
+        // reads as empty in the annotations (the exact blind spot).
+        let msg = super::compose_failure_message(
+            "docker compose up",
+            1,
+            "dependency failed to start\n",
+            "",
+        );
+        assert!(msg.contains("dependency failed to start"), "{msg}");
+        assert!(msg.contains("docker compose up failed (1)"), "{msg}");
+    }
+
+    #[test]
+    fn compose_failure_message_labels_both_streams() {
+        let msg =
+            super::compose_failure_message("docker pull img", 125, "out line\n", "err line\n");
+        assert!(msg.contains("--- stdout ---\nout line"), "{msg}");
+        assert!(msg.contains("--- stderr ---\nerr line"), "{msg}");
+    }
+
+    #[test]
+    fn compose_failure_message_omits_empty_streams() {
+        let msg = super::compose_failure_message("docker pull img", 1, "  \n", "");
+        assert!(!msg.contains("stdout"), "{msg}");
+        assert!(!msg.contains("stderr"), "{msg}");
+    }
+
+    #[test]
+    fn pull_plan_lists_both_stack_images() {
+        let plan = super::pull_plan();
+        assert_eq!(plan.len(), 2, "{plan:?}");
+        assert_eq!(plan[0], super::RETH_IMAGE);
+        assert_eq!(plan[1], super::walrus::WALRUS_IMAGE);
+    }
+
     use super::abi;
 
     /// Builds the ABI encoding of a Solidity `string` with optional 4-byte
