@@ -917,6 +917,58 @@ pub(crate) async fn eth_send_raw_transaction(
     Ok(hash)
 }
 
+/// Why a raw-submission call failed, as far as the transport can tell.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RawSubmitError {
+    /// The node answered with a JSON-RPC error: the pool refused the bytes
+    /// (decode failure, intrinsic gas, underpriced replacement). Retrying
+    /// the identical bytes fails identically until chain state shifts.
+    #[error("pool rejected the submission: {message}")]
+    Rejected { message: String },
+    /// The call never completed: network failure, timeout, closed
+    /// connection, or a response without a usable result.
+    #[error("submission transport failed: {0}")]
+    Transport(String),
+}
+
+/// `eth_sendRawTransaction` with the failure classified, so the
+/// force-inclusion poller can keep one refused submission from starving the
+/// rest of the pass. The happy path matches [`eth_send_raw_transaction`].
+pub(crate) async fn send_raw_classified(
+    http: &reqwest::Client,
+    l2_rpc: &str,
+    raw: &[u8],
+) -> std::result::Result<String, RawSubmitError> {
+    let response = http
+        .post(l2_rpc)
+        .json(
+            &serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "eth_sendRawTransaction",
+            "params": [format!("0x{}", hex::encode(raw))] }),
+        )
+        .send()
+        .await
+        .map_err(|e| RawSubmitError::Transport(e.to_string()))?;
+    let body: serde_json::Value = response
+        .json()
+        .await
+        .map_err(|e| RawSubmitError::Transport(e.to_string()))?;
+    if let Some(err) = body.get("error") {
+        let message = err
+            .get("message")
+            .and_then(|m| m.as_str())
+            .unwrap_or("unspecified pool error")
+            .to_string();
+        return Err(RawSubmitError::Rejected { message });
+    }
+    let hash = body
+        .get("result")
+        .and_then(|r| r.as_str())
+        .ok_or_else(|| RawSubmitError::Transport(format!("response missing result: {body}")))?
+        .to_string();
+    debug!(%hash, "eth_sendRawTransaction accepted");
+    Ok(hash)
+}
+
 /// Reads `(mintedAny, lastMintedDepositNonce)` from the L2 `Bridge` so the
 /// relayer can detect an already-minted nonce after a crash.
 async fn eth_mint_cursor(

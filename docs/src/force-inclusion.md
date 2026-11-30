@@ -201,6 +201,7 @@ next settle carries the advanced cursor.
 ## Sequencer responsibilities
 
 - Poll the inbox for nonces above the local cursor and submit them to Reth's pool.
+  Failures are contained per nonce; see [un-includable submissions](#un-includable-submissions).
 - Track which built block contains each forced transaction.
 - Persist the inclusion cursor before the `settle` call that carries it, mirroring
   the pending-block store. A crash between inclusion and settle then re-derives the
@@ -227,6 +228,39 @@ next settle carries the advanced cursor.
     resulting settlement stall;
   - `settlement` `E_ROTATED` clears once the rotation watcher swaps the key;
     it retries like a transient failure.
+
+## Un-includable submissions
+
+`inbox::submit` accepts any non-empty bytes, and Reth only puts signed
+transactions it can decode into blocks. Bytes that decode to nothing can never
+be included, so their deadline expires and the chain halts. The halt is
+intended: it is the honest outcome for an entry the chain refuses to carry, and
+letting the sequencer quietly drop such entries would hand it the censorship
+power forced inclusion exists to remove. The cost is a griefing lever: one
+cheap Sui transaction can stop the L2 until an operator intervenes.
+
+The sequencer contains that situation instead of rescuing it:
+
+- One refused nonce must not starve the nonces behind it. The poller classifies
+  each failure as a pool rejection (the node answered with a JSON-RPC error) or
+  a transport failure (the call never completed) and moves on to the next
+  pending nonce either way. `podseq_inbox_submit_failures_total` counts both.
+- The same failure would otherwise repeat every poll interval, so the first
+  failure per nonce warns; the identical message stays quiet on later passes
+  and warns again when it changes. The state is in-memory, so a restart warns
+  from scratch.
+- The receipt guard still runs first: a mined nonce syncs its inclusion marker
+  and never re-enters the pool.
+
+Two rejected alternatives are worth naming. An operator-gated `abandon` call on
+Sui would let the party forced inclusion is supposed to constrain delete
+entries. A sequencer-local tombstone changes nothing, because the deadline is
+enforced by the settlement contract and the full-node monitors, not by the
+poller. The change that would actually close the lever is an Ethereum-style
+include-to-revert path: a sequencer-signed carrier transaction whose calldata
+embeds the raw bytes, so every submission becomes includable and inclusion
+stops implying successful execution. That needs a new predeploy and an operator
+signing key on the L2; it stays open work.
 
 ## Full node verification
 

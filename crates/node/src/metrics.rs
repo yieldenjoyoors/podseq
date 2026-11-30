@@ -73,6 +73,9 @@ pub struct PodseqMetrics {
     pub reserve_sui_balance: Gauge,
     /// Completed settlement-key gas top-ups.
     pub gas_topups_total: Counter,
+    /// Force-inclusion pool submissions that failed: pool rejections and
+    /// transport failures alike.
+    pub inbox_submit_failures_total: Counter,
     /// Settle attempts the contract refused with a Move abort (any class).
     pub settlement_abort: Counter,
     /// JSON-RPC requests forwarded by the RPC proxy to the upstream.
@@ -230,6 +233,13 @@ impl PodseqMetrics {
             gas_topups_total.clone(),
         );
 
+        let inbox_submit_failures_total = Counter::default();
+        registry.register(
+            "podseq_inbox_submit_failures",
+            "Force-inclusion pool submissions that failed",
+            inbox_submit_failures_total.clone(),
+        );
+
         let settlement_abort = Counter::default();
         registry.register(
             "podseq_settlement_abort",
@@ -280,6 +290,7 @@ impl PodseqMetrics {
             block_gate_rejections_total,
             reserve_sui_balance,
             gas_topups_total,
+            inbox_submit_failures_total,
             settlement_abort,
             rpc_proxy_requests_total,
             rpc_proxy_limited_total,

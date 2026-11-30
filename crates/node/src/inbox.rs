@@ -30,7 +30,7 @@ use sui_sdk_types::Address;
 use thiserror::Error;
 use tracing::{debug, error, info, warn};
 
-use crate::bridge::eth_send_raw_transaction;
+use crate::bridge::send_raw_classified;
 use crate::config::SuiConfig;
 use crate::metrics::PodseqMetrics;
 use crate::store::{InboxStore, NonceRecord, StoreError};
@@ -480,8 +480,9 @@ async fn run_poller(
     interval: Duration,
 ) {
     info!(interval = ?interval, "force-inclusion poller started");
+    let mut state = PollState::default();
     while !shutdown.load(Ordering::SeqCst) {
-        if let Err(e) = poll_pass(&integration, &metrics).await {
+        if let Err(e) = poll_pass(&integration, &metrics, &mut state).await {
             warn!(error = %e, "force-inclusion poll pass failed; retrying next interval");
         }
         tokio::time::sleep(interval).await;
@@ -489,8 +490,45 @@ async fn run_poller(
     info!("force-inclusion poller stopped");
 }
 
+/// Per-poll-loop bookkeeping for repeat failures: the first failure of a
+/// nonce warns; the same failure stays quiet on later passes until the
+/// message changes. In-memory only, so a restart warns again rather than
+/// silently swallowing a new failure class.
+#[derive(Default)]
+pub(crate) struct PollState {
+    warned: std::collections::BTreeMap<u64, String>,
+}
+
+impl PollState {
+    /// Returns whether this nonce/message pair deserves a warning now.
+    fn should_warn(&mut self, nonce: u64, message: &str) -> bool {
+        if self.warned.get(&nonce).is_some_and(|prev| prev == message) {
+            return false;
+        }
+        self.warned.insert(nonce, message.to_string());
+        true
+    }
+
+    /// Drops the failure record once the nonce goes through cleanly.
+    fn clear(&mut self, nonce: u64) {
+        self.warned.remove(&nonce);
+    }
+}
+
 /// One pass: sync from chain, then (re-)submit every pending transaction.
-async fn poll_pass(integration: &InboxIntegration, metrics: &PodseqMetrics) -> anyhow::Result<()> {
+///
+/// Containment contract: a failure tied to one nonce — pool rejection or
+/// transport — never aborts the pass and never starves the nonces after it.
+/// A submission the pool refuses deterministically (bytes that do not decode
+/// as a signed transaction) can never be included; its deadline then halts
+/// the chain by design, enforced independently by the settlement contract
+/// and full-node monitors. This pass only keeps the refusal observable and
+/// cheap to observe.
+async fn poll_pass(
+    integration: &InboxIntegration,
+    metrics: &PodseqMetrics,
+    state: &mut PollState,
+) -> anyhow::Result<()> {
     let tracker = integration.tracker();
     let at_height = u64::try_from(metrics.block_height.get().max(0)).unwrap_or(0);
 
@@ -504,35 +542,118 @@ async fn poll_pass(integration: &InboxIntegration, metrics: &PodseqMetrics) -> a
     }
 
     for submission in tracker.pending_submissions()? {
-        // Crash-replay guard (mirrors the bridge relayer): a mined
-        // transaction must sync its marker, never be re-sent to the pool.
-        if let Some(height) = eth_get_transaction_receipt_height(
-            &integration.http,
-            &integration.l2_rpc_url,
-            submission.tx_hash,
-        )
-        .await?
-        {
-            tracker.observe_inclusion(submission.nonce, height)?;
-            info!(
-                nonce = submission.nonce,
-                height, "forced transaction already mined; inclusion marker synced"
-            );
-            continue;
-        }
-        eth_send_raw_transaction(
-            &integration.http,
-            &integration.l2_rpc_url,
-            &submission.tx_bytes,
-        )
-        .await?;
-        debug!(
-            nonce = submission.nonce,
-            hash = %submission.tx_hash,
-            "forced transaction submitted to the L2 pool"
-        );
+        process_submission(integration, metrics, state, &submission).await?;
     }
     Ok(())
+}
+
+/// The receipt guard's verdict for one pending submission.
+enum GuardOutcome {
+    /// Mined at `height`: sync the inclusion marker.
+    Mined(u64),
+    /// Still in flight: (re-)submit to the pool.
+    Pending,
+    /// The guard call itself failed: stay pending, count, warn.
+    Failed(anyhow::Error),
+}
+
+/// One pending submission: guard first, then submit. A failure tied to this
+/// nonce never aborts the pass - see [`poll_pass`].
+async fn process_submission(
+    integration: &InboxIntegration,
+    metrics: &PodseqMetrics,
+    state: &mut PollState,
+    submission: &TrackedSubmission,
+) -> anyhow::Result<()> {
+    let nonce = submission.nonce;
+    match receipt_guard(integration, submission).await {
+        GuardOutcome::Mined(height) => {
+            integration.tracker().observe_inclusion(nonce, height)?;
+            info!(
+                nonce,
+                height, "forced transaction already mined; inclusion marker synced"
+            );
+            state.clear(nonce);
+        }
+        GuardOutcome::Failed(e) => {
+            record_failure(
+                metrics,
+                state,
+                nonce,
+                &e.to_string(),
+                "receipt guard failed; nonce stays pending",
+            );
+        }
+        GuardOutcome::Pending => submit_pending(integration, metrics, state, submission).await,
+    }
+    Ok(())
+}
+
+/// Crash-replay guard (mirrors the bridge relayer): a mined transaction must
+/// sync its marker, never be re-sent to the pool.
+async fn receipt_guard(
+    integration: &InboxIntegration,
+    submission: &TrackedSubmission,
+) -> GuardOutcome {
+    match eth_get_transaction_receipt_height(
+        &integration.http,
+        &integration.l2_rpc_url,
+        submission.tx_hash,
+    )
+    .await
+    {
+        Ok(Some(height)) => GuardOutcome::Mined(height),
+        Ok(None) => GuardOutcome::Pending,
+        Err(e) => GuardOutcome::Failed(e),
+    }
+}
+
+/// (Re-)submits the raw bytes to Reth's pool and records the outcome.
+async fn submit_pending(
+    integration: &InboxIntegration,
+    metrics: &PodseqMetrics,
+    state: &mut PollState,
+    submission: &TrackedSubmission,
+) {
+    match send_raw_classified(
+        &integration.http,
+        &integration.l2_rpc_url,
+        &submission.tx_bytes,
+    )
+    .await
+    {
+        Ok(hash) => {
+            debug!(
+                nonce = submission.nonce,
+                hash = %hash,
+                "forced transaction submitted to the L2 pool"
+            );
+            state.clear(submission.nonce);
+        }
+        Err(e) => record_failure(
+            metrics,
+            state,
+            submission.nonce,
+            &e.to_string(),
+            "forced transaction not accepted by the pool; \
+             the entry stays pending until its deadline",
+        ),
+    }
+}
+
+/// Counts the failure and warns unless this nonce already warned with the
+/// same message.
+fn record_failure(
+    metrics: &PodseqMetrics,
+    state: &mut PollState,
+    nonce: u64,
+    message: &str,
+    context: &'static str,
+) {
+    metrics.inbox_submit_failures_total.inc();
+    if state.should_warn(nonce, message) {
+        warn!(nonce, error = %message, "{context}");
+    }
 }
 
 /// Queries Reth for a transaction receipt; `Ok(Some(height))` when mined.
@@ -1708,5 +1829,342 @@ mod tests {
     /// Lowercase hex without a prefix (Address's Display form).
     fn hex_str(bytes: &[u8]) -> String {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    // --- poll_pass: per-submission isolation and classification ---
+    //
+    // The pool refuses bytes it cannot decode, and the on-chain deadline
+    // turns a permanently refused entry into a chain halt by design. The
+    // poller's job is containment: one refused nonce must not starve later
+    // nonces, transport hiccups must not abort the pass, and repeat
+    // failures must not spam the log on every interval.
+
+    /// One scripted reply for [`RpcStub`].
+    enum Reply {
+        Result(serde_json::Value),
+        Error(i64, String),
+        /// Close the connection without answering: a transport failure.
+        Drop,
+    }
+
+    /// Minimal HTTP/1.1 JSON-RPC stub standing in for the L2 node. Each
+    /// request pops the next scripted reply (FIFO); every served method is
+    /// recorded for order assertions.
+    struct RpcStub {
+        url: String,
+        replies: Arc<std::sync::Mutex<std::collections::VecDeque<Reply>>>,
+        served: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl RpcStub {
+        fn spawn(replies: Vec<Reply>) -> Self {
+            let replies = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::from(
+                replies,
+            )));
+            let replies_for_task = Arc::clone(&replies);
+            let served: Arc<std::sync::Mutex<Vec<String>>> =
+                Arc::new(std::sync::Mutex::new(Vec::new()));
+            let served_for_task = Arc::clone(&served);
+            let std_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = std_listener.local_addr().unwrap();
+            std_listener.set_nonblocking(true).unwrap();
+            let listener = tokio::net::TcpListener::from_std(std_listener).unwrap();
+            tokio::spawn(async move {
+                loop {
+                    let Ok((mut sock, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let replies = Arc::clone(&replies_for_task);
+                    let served = Arc::clone(&served_for_task);
+                    tokio::spawn(async move {
+                        let Some(body) = read_json_body(&mut sock).await else {
+                            return;
+                        };
+                        let method = serde_json::from_slice::<serde_json::Value>(&body)
+                            .ok()
+                            .and_then(|v| {
+                                v.get("method").and_then(|m| m.as_str()).map(str::to_owned)
+                            });
+                        if let Some(m) = method {
+                            served.lock().unwrap().push(m);
+                        }
+                        let reply = replies.lock().unwrap().pop_front();
+                        match reply {
+                            Some(Reply::Result(value)) => {
+                                let payload = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": value });
+                                write_response(&mut sock, &payload.to_string()).await;
+                            }
+                            Some(Reply::Error(code, message)) => {
+                                let payload = serde_json::json!({
+                                    "jsonrpc": "2.0", "id": 1,
+                                    "error": { "code": code, "message": message }
+                                });
+                                write_response(&mut sock, &payload.to_string()).await;
+                            }
+                            Some(Reply::Drop) | None => {}
+                        }
+                    });
+                }
+            });
+            Self {
+                url: format!("http://{addr}"),
+                replies,
+                served,
+            }
+        }
+
+        fn served(&self) -> Vec<String> {
+            self.served.lock().unwrap().clone()
+        }
+
+        fn unserved(&self) -> usize {
+            self.replies.lock().unwrap().len()
+        }
+    }
+
+    async fn read_json_body(sock: &mut tokio::net::TcpStream) -> Option<Vec<u8>> {
+        use tokio::io::AsyncReadExt;
+        let mut head = Vec::new();
+        let mut buf = [0u8; 1024];
+        loop {
+            let n = sock.read(&mut buf).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            head.extend_from_slice(&buf[..n]);
+            if let Some(pos) = find_subslice(&head, b"\r\n\r\n") {
+                let len: usize = std::str::from_utf8(&head[..pos])
+                    .ok()?
+                    .lines()
+                    .find_map(|l| {
+                        let (name, value) = l.split_once(':')?;
+                        name.trim()
+                            .eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse().ok())
+                    })
+                    .flatten()?;
+                let mut body = head[pos + 4..].to_vec();
+                while body.len() < len {
+                    let n = sock.read(&mut buf).await.ok()?;
+                    if n == 0 {
+                        return None;
+                    }
+                    body.extend_from_slice(&buf[..n]);
+                }
+                body.truncate(len);
+                return Some(body);
+            }
+        }
+    }
+
+    async fn write_response(sock: &mut tokio::net::TcpStream, body: &str) {
+        use tokio::io::AsyncWriteExt;
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = sock.write_all(head.as_bytes()).await;
+        let _ = sock.write_all(body.as_bytes()).await;
+        let _ = sock.flush().await;
+    }
+
+    fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+        haystack.windows(needle.len()).position(|w| w == needle)
+    }
+
+    /// Tracker backed by a shared handle (the poll pass needs the Arc form)
+    /// over a store in a temp dir; `Drop` cleans the dir.
+    struct PollRig {
+        tracker: Arc<InboxTracker>,
+        dir: std::path::PathBuf,
+    }
+
+    fn poll_rig(pending: &[(u64, &[u8])]) -> PollRig {
+        let dir = tmp_dir();
+        let transport = Arc::new(MockTransport::with_inbox(pending.len() as u64, 0, pending));
+        let tracker = Arc::new(InboxTracker::new(
+            Arc::clone(&transport) as Arc<dyn InboxTransport>,
+            Address::new(INBOX_ID),
+            InboxStore::new(&dir),
+            3,
+            1_000,
+            None,
+        ));
+        PollRig { tracker, dir }
+    }
+
+    impl Drop for PollRig {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.dir).ok();
+        }
+    }
+
+    #[tokio::test]
+    async fn poll_pass_submits_every_pending_nonce_despite_a_pool_rejection() {
+        let r = poll_rig(&[(0, b"tx-a"), (1, b"tx-b")]);
+        r.tracker.sync(0).await.unwrap();
+        let stub = RpcStub::spawn(vec![
+            Reply::Result(serde_json::Value::Null),
+            Reply::Error(-32000, "invalid: failed to decode".into()),
+            Reply::Result(serde_json::Value::Null),
+            Reply::Result(serde_json::json!("0xabc")),
+        ]);
+        let integration = InboxIntegration::from_parts(Arc::clone(&r.tracker), stub.url.clone());
+        let metrics = PodseqMetrics::new();
+        let mut state = PollState::default();
+
+        poll_pass(&integration, &metrics, &mut state).await.unwrap();
+
+        assert_eq!(
+            stub.served(),
+            [
+                "eth_getTransactionReceipt",
+                "eth_sendRawTransaction",
+                "eth_getTransactionReceipt",
+                "eth_sendRawTransaction",
+            ],
+            "a rejected first nonce must not starve the second nonce's submission"
+        );
+        assert_eq!(stub.unserved(), 0, "every scripted call must be made");
+    }
+
+    #[tokio::test]
+    async fn poll_pass_keeps_submitting_when_the_receipt_guard_transport_fails() {
+        let r = poll_rig(&[(0, b"tx-a"), (1, b"tx-b")]);
+        r.tracker.sync(0).await.unwrap();
+        let stub = RpcStub::spawn(vec![
+            Reply::Drop,
+            Reply::Result(serde_json::Value::Null),
+            Reply::Result(serde_json::json!("0xabc")),
+        ]);
+        let integration = InboxIntegration::from_parts(Arc::clone(&r.tracker), stub.url.clone());
+        let metrics = PodseqMetrics::new();
+        let mut state = PollState::default();
+
+        poll_pass(&integration, &metrics, &mut state).await.unwrap();
+
+        assert_eq!(
+            stub.served().last().map(String::as_str),
+            Some("eth_sendRawTransaction"),
+            "a dead receipt guard on the first nonce must not stop the second"
+        );
+        assert_eq!(stub.unserved(), 0);
+        assert!(
+            state.warned.contains_key(&0),
+            "the guard failure must be recorded for the first nonce"
+        );
+        assert!(
+            !state.warned.contains_key(&1),
+            "the second nonce submitted cleanly"
+        );
+    }
+
+    #[tokio::test]
+    async fn poll_pass_classifies_a_pool_rejection_and_counts_the_failure() {
+        let r = poll_rig(&[(0, b"garbage")]);
+        r.tracker.sync(0).await.unwrap();
+        let stub = RpcStub::spawn(vec![
+            Reply::Result(serde_json::Value::Null),
+            Reply::Error(-32000, "transaction failed to decode".into()),
+        ]);
+        let integration = InboxIntegration::from_parts(Arc::clone(&r.tracker), stub.url.clone());
+        let metrics = PodseqMetrics::new();
+        let mut state = PollState::default();
+
+        poll_pass(&integration, &metrics, &mut state).await.unwrap();
+
+        assert!(
+            state.warned.contains_key(&0),
+            "a pool rejection records the nonce as failed"
+        );
+        let mut buffer = String::new();
+        prometheus_client::encoding::text::encode(&mut buffer, &metrics.registry).unwrap();
+        assert!(buffer.contains("podseq_inbox_submit_failures_total 1"));
+        assert!(
+            !r.tracker.pending_submissions().unwrap().is_empty(),
+            "a rejected submission stays pending"
+        );
+    }
+
+    #[tokio::test]
+    async fn poll_pass_syncs_an_already_mined_nonce_without_resubmitting() {
+        let r = poll_rig(&[(0, b"tx-a")]);
+        r.tracker.sync(0).await.unwrap();
+        let stub = RpcStub::spawn(vec![Reply::Result(serde_json::json!({
+            "blockNumber": "0x7"
+        }))]);
+        let integration = InboxIntegration::from_parts(Arc::clone(&r.tracker), stub.url.clone());
+        let metrics = PodseqMetrics::new();
+        let mut state = PollState::default();
+
+        poll_pass(&integration, &metrics, &mut state).await.unwrap();
+
+        assert_eq!(
+            stub.served(),
+            ["eth_getTransactionReceipt"],
+            "a mined nonce syncs its marker and is never re-sent"
+        );
+        assert!(r.tracker.pending_submissions().unwrap().is_empty());
+        assert_eq!(r.tracker.settle_cursor().unwrap(), 1);
+    }
+
+    #[test]
+    fn should_warn_flags_the_first_failure_only_until_the_message_changes() {
+        let mut state = PollState::default();
+        assert!(state.should_warn(4, "boom"));
+        assert!(
+            !state.should_warn(4, "boom"),
+            "the same failure stays quiet"
+        );
+        assert!(
+            state.should_warn(4, "different"),
+            "a changed outcome warns again"
+        );
+        assert!(state.should_warn(5, "boom"), "a fresh nonce warns");
+        state.clear(4);
+        assert!(state.should_warn(4, "boom"), "a cleared nonce warns again");
+    }
+
+    #[tokio::test]
+    async fn poll_pass_rewarns_after_an_intervening_success() {
+        let r = poll_rig(&[(0, b"tx-a")]);
+        r.tracker.sync(0).await.unwrap();
+        let stub = RpcStub::spawn(vec![
+            Reply::Result(serde_json::Value::Null),
+            Reply::Error(-32000, "still garbage".into()),
+            Reply::Result(serde_json::Value::Null),
+            Reply::Result(serde_json::json!("0xabc")),
+            Reply::Result(serde_json::Value::Null),
+            Reply::Error(-32000, "rejected later".into()),
+        ]);
+        let integration = InboxIntegration::from_parts(Arc::clone(&r.tracker), stub.url.clone());
+        let metrics = PodseqMetrics::new();
+        let mut state = PollState::default();
+
+        poll_pass(&integration, &metrics, &mut state).await.unwrap();
+        assert_eq!(
+            state.warned.get(&0).map(String::as_str),
+            Some("pool rejected the submission: still garbage")
+        );
+
+        poll_pass(&integration, &metrics, &mut state).await.unwrap();
+        assert!(
+            state.warned.is_empty(),
+            "an accepted submission clears the warning state"
+        );
+        assert!(
+            !r.tracker.pending_submissions().unwrap().is_empty(),
+            "pool acceptance is not inclusion; the nonce stays pending"
+        );
+
+        poll_pass(&integration, &metrics, &mut state).await.unwrap();
+        assert_eq!(
+            state.warned.get(&0).map(String::as_str),
+            Some("pool rejected the submission: rejected later")
+        );
+        let mut buffer = String::new();
+        prometheus_client::encoding::text::encode(&mut buffer, &metrics.registry).unwrap();
+        assert!(buffer.contains("podseq_inbox_submit_failures_total 2"));
     }
 }
