@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod bridge;
+mod carrier;
 mod config;
 mod full_node;
 mod gas;
@@ -523,11 +524,15 @@ async fn start_sequencer(
 
     // Force-inclusion inbox integration: `None` when no inbox is configured,
     // which leaves the runner's behavior unchanged.
+    let carrier_signer =
+        inbox::CarrierSigner::from_key_path(config.bridge.l2_carrier_key_path.as_deref())
+            .context("loading the carrier key")?;
     let inbox = inbox::InboxIntegration::from_config(
         &config.sui,
         &config.reth.rpc_url,
         &config.data_dir,
         config.sequencer.block_time_ms,
+        carrier_signer,
     )
     .context("building force-inclusion inbox integration")?;
 

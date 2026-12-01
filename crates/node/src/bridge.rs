@@ -211,14 +211,7 @@ impl BridgeRelayer {
             .l2_relayer_key_path
             .as_deref()
             .context("bridge.l2_relayer_key_path is required")?;
-        let key_hex = std::fs::read_to_string(relayer_key_path)
-            .with_context(|| format!("reading relayer key {}", relayer_key_path.display()))?
-            .trim()
-            .to_string();
-        let key_bytes = hex::decode(key_hex.trim_start_matches("0x"))
-            .context("relayer key is not valid hex")?;
-        let signer = PrivateKeySigner::from_slice(&key_bytes)
-            .context("invalid relayer private key (need 32-byte secp256k1 scalar)")?;
+        let signer = load_evm_signer(relayer_key_path)?;
         info!(relayer = %signer.address(), %factory, "bridge relayer key loaded");
 
         // Preflight FIRST: fail fast with an actionable message if Reth's
@@ -861,7 +854,7 @@ async fn eth_block_number(http: &reqwest::Client, l2_rpc: &str) -> Result<u64> {
 
 /// Reads the L2 chain id, used to sign relay transactions. This is a property of
 /// the L2 (Reth/genesis), not of the bridge, so it is read rather than configured.
-async fn eth_chain_id(http: &reqwest::Client, l2_rpc: &str) -> Result<u64> {
+pub(crate) async fn eth_chain_id(http: &reqwest::Client, l2_rpc: &str) -> Result<u64> {
     let s = rpc_call::<String>(
         http,
         l2_rpc,
@@ -871,7 +864,7 @@ async fn eth_chain_id(http: &reqwest::Client, l2_rpc: &str) -> Result<u64> {
     parse_hex_qty(&s)
 }
 
-async fn eth_get_transaction_count(
+pub(crate) async fn eth_get_transaction_count(
     http: &reqwest::Client,
     l2_rpc: &str,
     address: Address,
@@ -886,7 +879,7 @@ async fn eth_get_transaction_count(
     parse_hex_qty(&s)
 }
 
-async fn eth_gas_price(http: &reqwest::Client, l2_rpc: &str) -> Result<u128> {
+pub(crate) async fn eth_gas_price(http: &reqwest::Client, l2_rpc: &str) -> Result<u128> {
     let s = rpc_call::<String>(
         http,
         l2_rpc,
@@ -896,6 +889,19 @@ async fn eth_gas_price(http: &reqwest::Client, l2_rpc: &str) -> Result<u128> {
     let v = parse_hex_qty(&s).unwrap_or(0);
     let gwei = u128::from(v);
     Ok(gwei.max(1_000_000_000))
+}
+
+/// Reads a raw 32-byte secp256k1 key file (hex, optional 0x prefix) into a
+/// signer. Shared by the bridge relayer and the carrier signer.
+pub(crate) fn load_evm_signer(key_path: &Path) -> Result<PrivateKeySigner> {
+    let key_hex = std::fs::read_to_string(key_path)
+        .with_context(|| format!("reading EVM key {}", key_path.display()))?
+        .trim()
+        .to_string();
+    let key_bytes =
+        hex::decode(key_hex.trim_start_matches("0x")).context("EVM key is not valid hex")?;
+    PrivateKeySigner::from_slice(&key_bytes)
+        .context("invalid EVM private key (need 32-byte secp256k1 scalar)")
 }
 
 /// Submits raw transaction bytes to Reth's transaction pool via

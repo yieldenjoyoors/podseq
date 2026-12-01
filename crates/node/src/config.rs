@@ -331,6 +331,14 @@ pub struct BridgeConfig {
     /// `BridgeFactory.initialize`) and be funded for gas.
     #[serde(default = "default_relayer_key_path")]
     pub l2_relayer_key_path: Option<PathBuf>,
+    /// Path to the operator EVM key (raw 32-byte secp256k1 hex) that signs
+    /// carrier transactions for forced submissions the pool rejects raw —
+    /// bytes that decode to nothing can never be included, and their deadline
+    /// would halt the chain. Usually the same key as `l2_relayer_key_path`.
+    /// Unset keeps the containment behavior: the entry stays pending and the
+    /// deadline halts the chain. The key must be funded for L2 gas.
+    #[serde(default)]
+    pub l2_carrier_key_path: Option<PathBuf>,
     /// Relayer poll interval, in milliseconds.
     #[serde(default = "default_bridge_poll_ms")]
     pub poll_interval_ms: u64,
@@ -351,6 +359,7 @@ impl Default for BridgeConfig {
             cap_id: None,
             vault_id: None,
             l2_relayer_key_path: default_relayer_key_path(),
+            l2_carrier_key_path: None,
             poll_interval_ms: default_bridge_poll_ms(),
         }
     }

@@ -37,6 +37,14 @@ pub enum NonceRecord {
         tx_hash: String,
         /// Raw transaction bytes, re-sendable after a crash.
         tx_bytes: String,
+        /// keccak256 of the signed carrier transaction (see
+        /// [`crate::carrier`]), once one was signed for this nonce: the pool
+        /// rejected the raw bytes, so inclusion can only arrive through the
+        /// carrier. Recorded BEFORE the carrier enters the pool, so a crash
+        /// still knows which receipt to watch. `None` clears a hash whose
+        /// transaction never reached the pool.
+        #[serde(default)]
+        carrier_hash: Option<String>,
     },
     /// Transaction landed in the L2 block at `height`. Terminal: a nonce can
     /// never go back to `Submitted`, and a second inclusion at a different
@@ -125,9 +133,37 @@ impl InboxStore {
                     first_seen_height,
                     tx_hash,
                     tx_bytes,
+                    carrier_hash: None,
                 },
             );
             Ok(())
+        })
+    }
+
+    /// Sets or clears the carrier-transaction hash for `nonce`.
+    ///
+    /// `Some(hash)` is recorded before the carrier enters the pool
+    /// (persist-before-pool, mirroring [`InboxStore::record_submitted`]);
+    /// `None` clears a hash whose transaction never reached the pool, so the
+    /// next pass re-signs instead of waiting on a receipt that can never
+    /// arrive. Errors on an included or untracked nonce: carrier state only
+    /// exists for submissions still awaiting inclusion.
+    pub fn record_carrier_hash(&self, nonce: u64, hash: Option<String>) -> Result<(), StoreError> {
+        self.mutate(|nonces| {
+            let Some(record) = nonces.get_mut(&nonce) else {
+                return Err(StoreError::Conflict(format!(
+                    "inbox nonce {nonce} was never tracked as submitted"
+                )));
+            };
+            match record {
+                NonceRecord::Submitted { carrier_hash, .. } => {
+                    *carrier_hash = hash;
+                    Ok(())
+                }
+                NonceRecord::Included { .. } => Err(StoreError::Conflict(format!(
+                    "inbox nonce {nonce} is already included; carrier state is terminal"
+                ))),
+            }
         })
     }
 
@@ -237,6 +273,7 @@ mod tests {
                 first_seen_height,
                 tx_hash,
                 tx_bytes,
+                ..
             }) => {
                 assert_eq!(deadline_height, 310);
                 assert_eq!(deadline_ms, 1_600_000);
@@ -417,6 +454,90 @@ mod tests {
                 tx_hash: hash.to_string()
             })
         );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn carrier_hash_sets_and_clears_on_a_submitted_nonce() {
+        let dir = tmp_dir();
+        let store = InboxStore::new(&dir);
+        let (hash, bytes) = submitted_record();
+        store
+            .record_submitted(4, 300, 1, 0, hash.into(), bytes.into())
+            .unwrap();
+
+        store
+            .record_carrier_hash(4, Some("0xc0ffee".into()))
+            .unwrap();
+        match store.get(4).unwrap() {
+            Some(NonceRecord::Submitted { carrier_hash, .. }) => {
+                assert_eq!(carrier_hash.as_deref(), Some("0xc0ffee"));
+            }
+            other => panic!("expected Submitted, got {other:?}"),
+        }
+        // Survives a crash: the hash is on disk.
+        let reloaded = InboxStore::new(&dir);
+        match reloaded.get(4).unwrap() {
+            Some(NonceRecord::Submitted { carrier_hash, .. }) => {
+                assert_eq!(carrier_hash.as_deref(), Some("0xc0ffee"));
+            }
+            other => panic!("expected Submitted, got {other:?}"),
+        }
+
+        // A hash whose transaction never reached the pool is cleared so the
+        // next pass re-signs instead of waiting on a dead receipt.
+        reloaded.record_carrier_hash(4, None).unwrap();
+        match reloaded.get(4).unwrap() {
+            Some(NonceRecord::Submitted { carrier_hash, .. }) => {
+                assert!(carrier_hash.is_none());
+            }
+            other => panic!("expected Submitted, got {other:?}"),
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn carrier_hash_rejects_included_and_untracked_nonces() {
+        let dir = tmp_dir();
+        let store = InboxStore::new(&dir);
+        let (hash, bytes) = submitted_record();
+        store
+            .record_submitted(1, 300, 1, 0, hash.into(), bytes.into())
+            .unwrap();
+        store.mark_included(1, 5).unwrap();
+
+        assert!(
+            store.record_carrier_hash(1, Some("0x1".into())).is_err(),
+            "an included nonce has terminal carrier state"
+        );
+        assert!(
+            store.record_carrier_hash(99, Some("0x1".into())).is_err(),
+            "an untracked nonce cannot gain carrier state"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn store_files_from_before_carriers_load_with_no_carrier_hash() {
+        // Backward compatibility: a store written by a pre-carrier node must
+        // load unchanged (serde default), so an upgrade never strands
+        // pending nonces behind a parse error.
+        let dir = tmp_dir();
+        let path = dir.join("inbox.json");
+        std::fs::write(
+            &path,
+            r#"{"nonces":{"3":{"state":"submitted","deadline_height":300,
+"deadline_ms":1600000,"first_seen_height":0,"tx_hash":"0xdeadbeef",
+"tx_bytes":"0x02f8aa0101"}}}"#,
+        )
+        .unwrap();
+        let store = InboxStore::new(&dir);
+        match store.get(3).unwrap() {
+            Some(NonceRecord::Submitted { carrier_hash, .. }) => {
+                assert!(carrier_hash.is_none());
+            }
+            other => panic!("expected Submitted, got {other:?}"),
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 }

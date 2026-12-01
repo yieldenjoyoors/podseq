@@ -403,6 +403,7 @@ block_time_ms = 5000
 [bridge]
 enabled = true
 l2_relayer_key_path = "/secrets/relayer.key"
+l2_carrier_key_path = "/secrets/relayer.key"
 
 mode = "sequencer"
 "#,
@@ -832,6 +833,9 @@ pub const GENESIS_ADDRESS: &str = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266";
 pub const BRIDGE_FACTORY: &str = "0x4200000000000000000000000000000000000010";
 /// Predeployed canonical SUI Bridge token (genesis-planted bytecode).
 pub const BRIDGE_TOKEN_PREDEPLOY: &str = "0x4200000000000000000000000000000000000011";
+
+/// Genesis-planted forced-inclusion carrier (`solidity/src/Carrier.sol`).
+pub const CARRIER_PREDEPLOY: &str = "0x4200000000000000000000000000000000000012";
 
 /// Hand-rolled ABI encoding for the predeployed bridge contracts. Deliberately
 /// independent of the production `sol!` types so test calldata is a second

@@ -237,9 +237,11 @@ be included, so their deadline expires and the chain halts. The halt is
 intended: it is the honest outcome for an entry the chain refuses to carry, and
 letting the sequencer quietly drop such entries would hand it the censorship
 power forced inclusion exists to remove. The cost is a griefing lever: one
-cheap Sui transaction can stop the L2 until an operator intervenes.
-
-The sequencer contains that situation instead of rescuing it:
+cheap Sui transaction can stop the L2 until an operator intervenes. With a
+carrier key configured (see
+[Carrying un-includable submissions](#carrying-un-includable-submissions))
+the lever closes; without one, the sequencer contains the situation instead
+of rescuing it:
 
 - One refused nonce must not starve the nonces behind it. The poller classifies
   each failure as a pool rejection (the node answered with a JSON-RPC error) or
@@ -256,11 +258,47 @@ Two rejected alternatives are worth naming. An operator-gated `abandon` call on
 Sui would let the party forced inclusion is supposed to constrain delete
 entries. A sequencer-local tombstone changes nothing, because the deadline is
 enforced by the settlement contract and the full-node monitors, not by the
-poller. The change that would actually close the lever is an Ethereum-style
-include-to-revert path: a sequencer-signed carrier transaction whose calldata
-embeds the raw bytes, so every submission becomes includable and inclusion
-stops implying successful execution. That needs a new predeploy and an operator
-signing key on the L2; it stays open work.
+poller.
+
+## Carrying un-includable submissions
+
+The include-to-revert path closes the lever: a `Carrier` contract is a genesis
+predeploy at `0x4200000000000000000000000000000000000012` whose `carry(nonce,
+bytes)` emits a `Carried` event recording the bytes verbatim. When the pool
+rejects a submission's raw bytes and the operator key is configured
+(`bridge.l2_carrier_key_path`), the sequencer signs a `carry` call embedding
+those bytes and submits that instead. The carrier transaction is signed and
+decodable, so it can always be included; the submission's bytes become
+on-chain record even though they never execute. Inclusion stops implying
+successful execution, which is exactly what the deadline gate needs: the gate
+reads inclusion, not execution success.
+
+The poller treats the carrier like any other pool submission:
+
+- The carrier's transaction hash is persisted before the pool call, so a crash
+  still knows which receipt to watch (the same persist-before-pool rule as the
+  raw bytes).
+- The receipt guard checks the raw hash first, then the carrier hash. A mined
+  carrier syncs the inclusion marker and the settle cursor prunes the entry.
+- A hash the node does not know (crash between persist and submit, or an
+  evicted transaction) is cleared and a fresh carrier is signed; a carrier
+  still in flight is never re-signed. `podseq_inbox_carriers_total` counts
+  accepted carriers.
+- A carrier the pool refuses too (an unfunded operator key, for example) is a
+  counted failure. The entry stays pending and its deadline halts the chain.
+  That remains the honest outcome: if the chain refuses even to record a
+  submission, the halt is the enforcement of last resort.
+
+`carry` is permissionless by design. What makes a `Carried` record
+attributable is not the contract's auth but the transaction sender: verifiers
+read the receipt's `from`, which is the operator key. An auth gate would add
+an initialize ceremony without strengthening anything. The carrier shares the
+operator key's account-nonce sequence with the bridge relayer, so a carrier
+and a concurrent mint race one nonce and the loser retries next pass.
+
+The full-stack e2e runs this end to end: it submits `0xdeadbeef` through the
+inbox and requires both the settle cursor advance and a `Carried` log holding
+the exact bytes.
 
 ## Full node verification
 

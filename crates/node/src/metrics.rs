@@ -76,6 +76,9 @@ pub struct PodseqMetrics {
     /// Force-inclusion pool submissions that failed: pool rejections and
     /// transport failures alike.
     pub inbox_submit_failures_total: Counter,
+    /// Carrier transactions accepted by the pool: submissions the pool
+    /// refused raw, carried onto the chain instead.
+    pub inbox_carriers_total: Counter,
     /// Settle attempts the contract refused with a Move abort (any class).
     pub settlement_abort: Counter,
     /// JSON-RPC requests forwarded by the RPC proxy to the upstream.
@@ -240,6 +243,13 @@ impl PodseqMetrics {
             inbox_submit_failures_total.clone(),
         );
 
+        let inbox_carriers_total = Counter::default();
+        registry.register(
+            "podseq_inbox_carriers",
+            "Carrier transactions accepted by the pool",
+            inbox_carriers_total.clone(),
+        );
+
         let settlement_abort = Counter::default();
         registry.register(
             "podseq_settlement_abort",
@@ -291,6 +301,7 @@ impl PodseqMetrics {
             reserve_sui_balance,
             gas_topups_total,
             inbox_submit_failures_total,
+            inbox_carriers_total,
             settlement_abort,
             rpc_proxy_requests_total,
             rpc_proxy_limited_total,

@@ -45,6 +45,7 @@ When `enabled = false`, no HTTP server is started.
 | `podseq_reserve_sui_balance_mist`    | Gauge     | Gas reserve SUI balance in mistos (0 until the first read)            |
 | `podseq_gas_topups_total`            | Counter   | Completed gas top-ups moved to the settlement key                     |
 | `podseq_inbox_submit_failures_total` | Counter   | Force-inclusion pool submissions refused by the pool or lost in transport |
+| `podseq_inbox_carriers_total`        | Counter   | Carrier transactions accepted by the pool: submissions the pool refused raw, carried onto the chain |
 | `podseq_rpc_proxy_requests_total`    | Counter   | JSON-RPC requests forwarded by the RPC proxy                          |
 | `podseq_rpc_proxy_limited_total`     | Counter   | JSON-RPC requests rejected by the RPC proxy rate limit                |
 | `podseq_rpc_proxy_request_duration_seconds` | Histogram | Upstream round-trip latency for proxied JSON-RPC requests      |

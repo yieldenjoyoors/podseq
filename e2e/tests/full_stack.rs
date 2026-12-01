@@ -32,7 +32,7 @@ use podseq_e2e::eth::{
 };
 use podseq_e2e::{
     require_docker, sui_signer_key as sui_signer_key_str, FullStack, BRIDGE_FACTORY,
-    BRIDGE_TOKEN_PREDEPLOY, GENESIS_ADDRESS, GENESIS_PKEY,
+    BRIDGE_TOKEN_PREDEPLOY, CARRIER_PREDEPLOY, GENESIS_ADDRESS, GENESIS_PKEY,
 };
 use podseq_sui::{
     settlement::{commitment_at, latest_height, table_uid},
@@ -271,6 +271,12 @@ async fn full_stack_produces_settles_and_serves_blobs() -> Result<()> {
     .context("force-inclusion drill failed")?;
     println!("e2e: forced inclusion recorded end to end");
 
+    // ---- Carrier: un-includable submissions are carried, not fatal ----
+    run_carrier_drill(&stack, &http, &rpc_url, &sui_key, &package_id)
+        .await
+        .context("carrier drill failed")?;
+    println!("e2e: un-includable submission carried end to end");
+
     Ok(())
 }
 
@@ -330,12 +336,139 @@ async fn run_forced_inclusion_drill(
         .context("forced tx never reached an L2 block within the window")?;
     println!("e2e: forced tx included on L2 within the window");
 
-    wait_for_inbox_inclusion(&inbox_id, Duration::from_secs(240))
+    wait_for_inbox_inclusion(&inbox_id, 1, Duration::from_secs(240))
         .await
         .context("reading the on-chain inbox cursor")?;
     println!("e2e: settle cursor recorded the forced inclusion on Sui");
 
     Ok(())
+}
+
+/// The carrier drill: submits bytes the pool can never include raw (they
+/// decode to nothing), then requires the sequencer to carry them — the
+/// `Carried` log on the genesis predeploy records the exact bytes, and the
+/// settle cursor records the inclusion on Sui. End-to-end proof that an
+/// un-includable submission is on-chain record instead of a griefing halt.
+async fn run_carrier_drill(
+    stack: &FullStack,
+    http: &reqwest::Client,
+    rpc_url: &str,
+    sui_key: &Ed25519PrivateKey,
+    package_id: &str,
+) -> Result<()> {
+    let inbox_id = wait_for_config_id(stack, "sui", "inbox_id").await?;
+    let inbox: sui_sdk_types::Address = inbox_id.parse().context("parsing the inbox id")?;
+    let submit_targets = podseq_sui::inbox::SubmitTargets {
+        package: package_id.parse().context("parsing the package id")?,
+        inbox: inbox_id.parse().context("parsing the inbox id")?,
+    };
+
+    // Not a valid transaction envelope: no RLP list head, no known type byte.
+    // The pool must refuse these raw; without the carrier their deadline
+    // would halt the chain.
+    let garbage: Vec<u8> = vec![0xde, 0xad, 0xbe, 0xef];
+    submit_to_inbox_with_retry(sui_key, &submit_targets, &garbage, "un-includable bytes").await?;
+    println!("e2e: un-includable bytes submitted to the Sui inbox");
+
+    let reader = podseq_sui::inbox::InboxReader::new(
+        podseq_sui::inbox::SuiInboxTransport::new(SUI_RPC),
+        inbox,
+    );
+    let baseline =
+        sui_query_retrying(|| async { reader.status().await.context("reading the inbox status") })
+            .await?
+            .included_count;
+
+    wait_for_inbox_inclusion(&inbox_id, baseline + 1, Duration::from_secs(300))
+        .await
+        .context("the settle cursor never recorded the carried submission")?;
+    println!("e2e: settle cursor recorded the carrier's inclusion on Sui");
+
+    wait_for_carried_log(http, rpc_url, &garbage, Duration::from_secs(120)).await?;
+    println!("e2e: Carried log recorded the exact bytes on L2");
+
+    Ok(())
+}
+
+/// Submits raw bytes to the Sui inbox, retrying like `sui_deposit`: the
+/// funded key's gas coin races settlement's ongoing commits, and a lost race
+/// consumes no inbox nonce, so a rebuild-and-retry is safe.
+async fn submit_to_inbox_with_retry(
+    sui_key: &Ed25519PrivateKey,
+    submit_targets: &podseq_sui::inbox::SubmitTargets,
+    bytes: &[u8],
+    label: &str,
+) -> Result<()> {
+    let submit_deadline = Instant::now() + Duration::from_secs(120);
+    let mut submit_backoff = Duration::from_millis(500);
+    loop {
+        match podseq_sui::inbox::submit_forced_tx(SUI_RPC, sui_key, submit_targets, bytes).await {
+            Ok(()) => return Ok(()),
+            Err(e) if Instant::now() < submit_deadline => {
+                eprintln!("e2e: {label} submit retrying: {e}");
+                tokio::time::sleep(submit_backoff).await;
+                submit_backoff = (submit_backoff * 2).min(Duration::from_secs(10));
+            }
+            Err(e) => return Err(e).context(format!("submitting the {label} to the Sui inbox")),
+        }
+    }
+}
+
+/// True when `data_hex` is the ABI encoding of `expected` as the `bytes`
+/// argument of the `Carried` event: a 32-byte length word, the payload,
+/// right-padding.
+fn carried_log_data_matches(data_hex: &str, expected: &[u8]) -> bool {
+    let Ok(bytes) = hex::decode(data_hex.trim_start_matches("0x")) else {
+        return false;
+    };
+    if bytes.len() < 32 {
+        return false;
+    }
+    let mut len_word = [0u8; 8];
+    len_word.copy_from_slice(&bytes[24..32]);
+    let len = u64::from_be_bytes(len_word) as usize;
+    len == expected.len() && bytes.len() >= 32 + len && bytes[32..32 + len] == *expected
+}
+
+/// Polls the carrier predeploy's logs until a `Carried` log records exactly
+/// `expected` — the L2-side proof the sequencer carried this submission.
+async fn wait_for_carried_log(
+    http: &reqwest::Client,
+    rpc_url: &str,
+    expected: &[u8],
+    timeout: Duration,
+) -> Result<()> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if Instant::now() >= deadline {
+            bail!("no Carried log ever recorded the submitted bytes");
+        }
+        match rpc_call::<serde_json::Value>(
+            http,
+            rpc_url,
+            "eth_getLogs",
+            vec![serde_json::json!({
+                "address": CARRIER_PREDEPLOY,
+                "fromBlock": "0x0",
+                "toBlock": "latest",
+            })],
+        )
+        .await
+        {
+            Ok(serde_json::Value::Array(entries)) => {
+                for entry in &entries {
+                    if let Some(data) = entry.get("data").and_then(|d| d.as_str()) {
+                        if carried_log_data_matches(data, expected) {
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+            Ok(other) => eprintln!("e2e: unexpected eth_getLogs result: {other}"),
+            Err(e) => eprintln!("e2e: eth_getLogs retrying: {e}"),
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
 }
 
 /// Checks the funded Sui key has enough balance for settlement auto-deploy
@@ -601,10 +734,10 @@ async fn wait_for_receipt(
     }
 }
 
-/// Polls the on-chain inbox until the settle cursor has recorded at least one
-/// inclusion — the Sui-side proof that the sequencer met the deadline and the
-/// settle passed the advanced cursor (`commit_with_cursor`).
-async fn wait_for_inbox_inclusion(inbox_id: &str, timeout: Duration) -> Result<()> {
+/// Polls the on-chain inbox until the settle cursor has recorded at least
+/// `min_count` inclusions — the Sui-side proof that the sequencer met the
+/// deadline and the settle passed the advanced cursor (`commit_with_cursor`).
+async fn wait_for_inbox_inclusion(inbox_id: &str, min_count: u64, timeout: Duration) -> Result<()> {
     let deadline = Instant::now() + timeout;
     let inbox: sui_sdk_types::Address = inbox_id.parse().context("parsing the inbox id")?;
     let reader = podseq_sui::inbox::InboxReader::new(
@@ -613,10 +746,10 @@ async fn wait_for_inbox_inclusion(inbox_id: &str, timeout: Duration) -> Result<(
     );
     loop {
         if Instant::now() >= deadline {
-            bail!("inbox included_count never advanced; the settle cursor did not record the forced inclusion");
+            bail!("inbox included_count never reached {min_count}; the settle cursor did not record the forced inclusion");
         }
         match reader.status().await {
-            Ok(status) if status.included_count >= 1 => return Ok(()),
+            Ok(status) if status.included_count >= min_count => return Ok(()),
             Ok(status) => println!(
                 "e2e: inbox cursor {} (next_nonce {}), waiting for the settle to record inclusion",
                 status.included_count, status.next_nonce

@@ -8,6 +8,7 @@ type. Two contracts are predeployed in genesis at fixed addresses:
 | -------------------------------------------- | --------------- | ------------------------------------ |
 | `0x4200000000000000000000000000000000000010` | `BridgeFactory` | token registry + deployer            |
 | `0x4200000000000000000000000000000000000011` | `Bridge`        | canonical SUI token (stable address) |
+| `0x4200000000000000000000000000000000000012` | `Carrier`       | forced-inclusion record              |
 
 - The sequencer relayer mints a coin's token when it observes the matching
   `bridge::Deposit` on Sui, creating the token first if it does not exist.
@@ -88,8 +89,8 @@ no autodeploy. Use the generator to inject them into a genesis file:
 ```
 
 The committed `examples/reth-genesis.json` already contains them at
-`0x4200000000000000000000000000000000000010` (factory) and
-`0x4200000000000000000000000000000000000011` (SUI token).
+`0x4200000000000000000000000000000000000010` (factory), `0x4200…0011` (SUI
+token), and `0x4200…0012` (carrier).
 
 **Genesis runs no constructor.** So both boot unconfigured
 (`relayer == address(0)`). After the chain starts, configure them exactly once:
@@ -123,6 +124,21 @@ retries until then; see `docs/src/bridge.md`). `adoptBridge` is relayer-only.
 The Sui side (`move/sources/bridge.move`) is initialized once after the package
 is published: `bridge::initialize` shares
 the `Vault` and transfers `BridgeCap` to the operator.
+
+## Carrier
+
+`Carrier.sol` is the third predeploy (`0x4200…0012`), and it needs no
+configuration: no constructor, no roles, nothing to initialize. Its one
+entrypoint, `carry(nonce, bytes)`, emits a `Carried` event and does nothing
+else. The sequencer's force-inclusion poller submits a `carry` call when the
+pool rejects a forced submission's raw bytes, so bytes that decode to nothing
+still become on-chain record instead of halting the chain at their deadline —
+see [force inclusion](../docs/src/force-inclusion.md).
+
+The event's authenticity comes from the transaction sender, not from contract
+state, so `carry` is permissionless and the contract boots ready. Genesis
+plants its bytecode with the other predeploys (see above); the generator
+injects it alongside them.
 
 Other coin types need no bootstrap. The relayer creates each coin's token when
 its first deposit arrives (name = coin type, symbol = struct name); anyone may
