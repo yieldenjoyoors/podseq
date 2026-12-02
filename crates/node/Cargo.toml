@@ -10,6 +10,10 @@ license.workspace = true
 name = "podseq"
 path = "src/main.rs"
 
+[lib]
+name = "podseq"
+path = "src/lib.rs"
+
 [dependencies]
 podseq-core.workspace = true
 podseq-engine.workspace = true

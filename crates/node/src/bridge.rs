@@ -924,8 +924,8 @@ pub(crate) async fn eth_send_raw_transaction(
 }
 
 /// Why a raw-submission call failed, as far as the transport can tell.
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum RawSubmitError {
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum RawSubmitError {
     /// The node answered with a JSON-RPC error: the pool refused the bytes
     /// (decode failure, intrinsic gas, underpriced replacement). Retrying
     /// the identical bytes fails identically until chain state shifts.

@@ -26,7 +26,7 @@ const POLL_INTERVAL_SECS: u64 = 900;
 
 /// Spawns the watcher. Always runs: it writes the balance gauges even when
 /// no reserve key is configured (the pre-top-up gauge task's behavior).
-pub(crate) fn spawn(
+pub fn spawn(
     config: &Config,
     client: podseq_sui::Client,
     metrics: Arc<PodseqMetrics>,

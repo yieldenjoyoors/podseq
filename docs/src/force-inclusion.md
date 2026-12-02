@@ -300,6 +300,23 @@ The full-stack e2e runs this end to end: it submits `0xdeadbeef` through the
 inbox and requires both the settle cursor advance and a `Carried` log holding
 the exact bytes.
 
+### Fuzzing the inclusion seam
+
+`carrier_inclusion` (in `fuzz/`, libFuzzer + ASan) drives the poller's whole
+inclusion decision — the raw receipt guard, the carrier guard, both pool
+submits, the signing, and the marker store — through the `SubmissionSink`
+seam, against an independent model of the documented ladder, over scripted L2
+responses where every operation can fail independently. Three passes per input
+run over one persistent store, so a carrier the pool refuses in one pass (hash
+kept) meets a `Lost` verdict in the next and must re-sign exactly once, and an
+in-flight carrier waits instead of re-signing. The oracle replays the ladder
+with its own loop and compares the call sequence, the store state, the abort
+behavior, and the failure/carrier counters per pass. A differential failure
+means the implementation or this page drifted: a persist after a pool call, a
+resign on an in-flight carrier, a carry on a transport failure (the call may
+still be in flight), a lost entry marked included, or a ledger error that
+failed to abort the pass.
+
 ## Full node verification
 
 A full node verifies the halt from chain data alone: read `Inbox` (cursor,

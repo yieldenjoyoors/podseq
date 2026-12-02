@@ -137,6 +137,12 @@ impl RateLimiter {
     pub fn len(&self) -> usize {
         self.inner.lock().expect("rate limiter lock").len()
     }
+
+    /// Test seam: whether no keys are tracked.
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
 
 /// Resolves the bucket key for a request from `peer`, the raw

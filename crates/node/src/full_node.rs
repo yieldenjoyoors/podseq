@@ -1426,7 +1426,7 @@ mod deadline_monitor_tests {
     use super::*;
 
     fn config_with(inbox_id: Option<&str>) -> Config {
-        let mut config = Config::from_str("[reth]\njwt_path = \"jwt.hex\"\n").unwrap();
+        let mut config = Config::parse_str("[reth]\njwt_path = \"jwt.hex\"\n").unwrap();
         config.sui.inbox_id = inbox_id.map(str::to_string);
         config
     }
@@ -1860,7 +1860,7 @@ mod state_root_verification_tests {
     }
 
     fn config_with_ids(flag: bool, registry: &str, package: &str) -> Config {
-        let mut config = Config::from_str("[reth]\njwt_path = \"jwt.hex\"\n").unwrap();
+        let mut config = Config::parse_str("[reth]\njwt_path = \"jwt.hex\"\n").unwrap();
         config.sui.verify_state_roots = flag;
         config.sui.registry_id = Some(registry.into());
         config.sui.settlement_package_id = Some(package.into());

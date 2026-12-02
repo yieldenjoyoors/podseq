@@ -1160,19 +1160,19 @@
     },
     {
       "file": "./crates/node/src/config.rs",
-      "function": "Config::from_str",
-      "line": 539,
-      "cyclomatic": 1.0,
-      "coverage": 100.0,
-      "crap": 1.0
-    },
-    {
-      "file": "./crates/node/src/config.rs",
       "function": "Config::load",
       "line": 532,
       "cyclomatic": 2.0,
       "coverage": 100.0,
       "crap": 2.0
+    },
+    {
+      "file": "./crates/node/src/config.rs",
+      "function": "Config::parse_str",
+      "line": 539,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
     },
     {
       "file": "./crates/node/src/config.rs",
@@ -2032,6 +2032,68 @@
     },
     {
       "file": "./crates/node/src/inbox.rs",
+      "function": "HttpSink::carrier_configured",
+      "line": 623,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/node/src/inbox.rs",
+      "function": "HttpSink::ledger",
+      "line": 627,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/node/src/inbox.rs",
+      "function": "HttpSink::new",
+      "line": 579,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/node/src/inbox.rs",
+      "function": "HttpSink::receipt_height",
+      "line": 590,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/node/src/inbox.rs",
+      "function": "HttpSink::send_raw",
+      "line": 602,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/node/src/inbox.rs",
+      "function": "HttpSink::sign_carrier",
+      "line": 608,
+      "cyclomatic": 1.0,
+      "coverage": 76.92307692307693,
+      "crap": 1.0122894856622666,
+      "uncovered": [
+        {
+          "start": 614,
+          "end": 616
+        }
+      ]
+    },
+    {
+      "file": "./crates/node/src/inbox.rs",
+      "function": "HttpSink::tx_known",
+      "line": 598,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/node/src/inbox.rs",
       "function": "InboxIntegration::fmt",
       "line": 405,
       "cyclomatic": 1.0,
@@ -2132,6 +2194,14 @@
     },
     {
       "file": "./crates/node/src/inbox.rs",
+      "function": "InboxTracker::observe_inclusion",
+      "line": 633,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/node/src/inbox.rs",
       "function": "InboxTracker::observe_transactions",
       "line": 255,
       "cyclomatic": 8.0,
@@ -2159,6 +2229,14 @@
       "cyclomatic": 2.0,
       "coverage": 100.0,
       "crap": 2.0
+    },
+    {
+      "file": "./crates/node/src/inbox.rs",
+      "function": "InboxTracker::record_carrier_hash",
+      "line": 637,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
     },
     {
       "file": "./crates/node/src/inbox.rs",
@@ -2203,7 +2281,7 @@
     {
       "file": "./crates/node/src/inbox.rs",
       "function": "PollState::clear",
-      "line": 546,
+      "line": 662,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -2211,7 +2289,7 @@
     {
       "file": "./crates/node/src/inbox.rs",
       "function": "PollState::should_warn",
-      "line": 537,
+      "line": 653,
       "cyclomatic": 2.0,
       "coverage": 100.0,
       "crap": 2.0
@@ -2227,28 +2305,28 @@
     {
       "file": "./crates/node/src/inbox.rs",
       "function": "carrier_guard",
-      "line": 620,
+      "line": 735,
       "cyclomatic": 7.0,
-      "coverage": 85.71428571428571,
-      "crap": 7.142857142857143,
+      "coverage": 77.77777777777779,
+      "crap": 7.5377229080932775,
       "uncovered": [
         {
-          "start": 635,
-          "end": 638
+          "start": 741,
+          "end": 743
         }
       ]
     },
     {
       "file": "./crates/node/src/inbox.rs",
       "function": "commit_with_inbox",
-      "line": 975,
+      "line": 1063,
       "cyclomatic": 3.0,
       "coverage": 0.0,
       "crap": 12.0,
       "uncovered": [
         {
-          "start": 975,
-          "end": 994
+          "start": 1063,
+          "end": 1082
         }
       ]
     },
@@ -2271,7 +2349,7 @@
     {
       "file": "./crates/node/src/inbox.rs",
       "function": "eth_get_transaction_receipt_height",
-      "line": 893,
+      "line": 981,
       "cyclomatic": 7.0,
       "coverage": 100.0,
       "crap": 7.0
@@ -2279,7 +2357,7 @@
     {
       "file": "./crates/node/src/inbox.rs",
       "function": "eth_transaction_in_pool",
-      "line": 645,
+      "line": 750,
       "cyclomatic": 4.0,
       "coverage": 100.0,
       "crap": 4.0
@@ -2287,14 +2365,14 @@
     {
       "file": "./crates/node/src/inbox.rs",
       "function": "observe_block_inclusions",
-      "line": 1140,
+      "line": 1228,
       "cyclomatic": 4.0,
       "coverage": 0.0,
       "crap": 20.0,
       "uncovered": [
         {
-          "start": 1140,
-          "end": 1153
+          "start": 1228,
+          "end": 1241
         }
       ]
     },
@@ -2315,35 +2393,35 @@
     {
       "file": "./crates/node/src/inbox.rs",
       "function": "poll_pass",
-      "line": 560,
+      "line": 676,
       "cyclomatic": 6.0,
-      "coverage": 92.3076923076923,
-      "crap": 6.0163859808830225,
+      "coverage": 92.85714285714286,
+      "crap": 6.013119533527696,
       "uncovered": [
         {
-          "start": 569,
-          "end": 569
+          "start": 685,
+          "end": 685
         }
       ]
     },
     {
       "file": "./crates/node/src/inbox.rs",
       "function": "process_submission",
-      "line": 670,
+      "line": 775,
       "cyclomatic": 12.0,
       "coverage": 83.33333333333334,
       "crap": 12.666666666666664,
       "uncovered": [
         {
-          "start": 722,
-          "end": 730
+          "start": 827,
+          "end": 835
         }
       ]
     },
     {
       "file": "./crates/node/src/inbox.rs",
       "function": "receipt_guard",
-      "line": 595,
+      "line": 712,
       "cyclomatic": 4.0,
       "coverage": 100.0,
       "crap": 4.0
@@ -2351,14 +2429,14 @@
     {
       "file": "./crates/node/src/inbox.rs",
       "function": "record_failure",
-      "line": 871,
+      "line": 959,
       "cyclomatic": 2.0,
       "coverage": 91.66666666666666,
       "crap": 2.002314814814815,
       "uncovered": [
         {
-          "start": 881,
-          "end": 881
+          "start": 969,
+          "end": 969
         }
       ]
     },
@@ -2379,7 +2457,7 @@
     {
       "file": "./crates/node/src/inbox.rs",
       "function": "settle_outcome",
-      "line": 1060,
+      "line": 1148,
       "cyclomatic": 7.0,
       "coverage": 100.0,
       "crap": 7.0
@@ -2387,36 +2465,36 @@
     {
       "file": "./crates/node/src/inbox.rs",
       "function": "settle_retry_loop",
-      "line": 1080,
+      "line": 1168,
       "cyclomatic": 11.0,
       "coverage": 92.3076923076923,
       "crap": 11.055075102412381,
       "uncovered": [
         {
-          "start": 1111,
-          "end": 1111
+          "start": 1199,
+          "end": 1199
         },
         {
-          "start": 1122,
-          "end": 1122
+          "start": 1210,
+          "end": 1210
         },
         {
-          "start": 1130,
-          "end": 1130
+          "start": 1218,
+          "end": 1218
         }
       ]
     },
     {
       "file": "./crates/node/src/inbox.rs",
       "function": "settle_with_gate",
-      "line": 1001,
+      "line": 1089,
       "cyclomatic": 4.0,
       "coverage": 0.0,
       "crap": 20.0,
       "uncovered": [
         {
-          "start": 1001,
-          "end": 1039
+          "start": 1089,
+          "end": 1127
         }
       ]
     },
@@ -2437,29 +2515,25 @@
     {
       "file": "./crates/node/src/inbox.rs",
       "function": "submit_carrier",
-      "line": 800,
-      "cyclomatic": 6.0,
-      "coverage": 68.18181818181817,
-      "crap": 7.159654395191586,
+      "line": 899,
+      "cyclomatic": 7.0,
+      "coverage": 78.37837837837837,
+      "crap": 7.495291493100113,
       "uncovered": [
         {
-          "start": 807,
-          "end": 807
+          "start": 906,
+          "end": 906
         },
         {
-          "start": 820,
-          "end": 829
-        },
-        {
-          "start": 838,
-          "end": 845
+          "start": 911,
+          "end": 920
         }
       ]
     },
     {
       "file": "./crates/node/src/inbox.rs",
       "function": "submit_pending",
-      "line": 741,
+      "line": 846,
       "cyclomatic": 5.0,
       "coverage": 100.0,
       "crap": 5.0
@@ -2467,28 +2541,28 @@
     {
       "file": "./crates/node/src/inbox.rs",
       "function": "wait_inclusion_gate",
-      "line": 932,
+      "line": 1020,
       "cyclomatic": 6.0,
       "coverage": 0.0,
       "crap": 42.0,
       "uncovered": [
         {
-          "start": 932,
-          "end": 969
+          "start": 1020,
+          "end": 1057
         }
       ]
     },
     {
       "file": "./crates/node/src/inbox.rs",
       "function": "warn_once",
-      "line": 886,
+      "line": 974,
       "cyclomatic": 2.0,
       "coverage": 80.0,
       "crap": 2.032,
       "uncovered": [
         {
-          "start": 889,
-          "end": 889
+          "start": 977,
+          "end": 977
         }
       ]
     },
@@ -2551,200 +2625,200 @@
     {
       "file": "./crates/node/src/main.rs",
       "function": "advertise_targets",
-      "line": 279,
+      "line": 275,
       "cyclomatic": 7.0,
       "coverage": 78.04878048780488,
       "crap": 7.51828905558538,
       "uncovered": [
         {
-          "start": 305,
-          "end": 307
+          "start": 301,
+          "end": 303
         },
         {
-          "start": 317,
-          "end": 325
+          "start": 313,
+          "end": 321
         }
       ]
     },
     {
       "file": "./crates/node/src/main.rs",
       "function": "build_p2p",
-      "line": 394,
+      "line": 390,
       "cyclomatic": 7.0,
       "coverage": 0.0,
       "crap": 56.0,
       "uncovered": [
         {
-          "start": 394,
-          "end": 440
+          "start": 390,
+          "end": 436
         }
       ]
     },
     {
       "file": "./crates/node/src/main.rs",
       "function": "full_node_p2p_parts",
-      "line": 631,
+      "line": 627,
       "cyclomatic": 4.0,
       "coverage": 0.0,
       "crap": 20.0,
       "uncovered": [
         {
-          "start": 631,
-          "end": 645
+          "start": 627,
+          "end": 641
         }
       ]
     },
     {
       "file": "./crates/node/src/main.rs",
       "function": "load_config",
-      "line": 177,
+      "line": 173,
       "cyclomatic": 2.0,
       "coverage": 0.0,
       "crap": 6.0,
       "uncovered": [
         {
-          "start": 177,
-          "end": 182
+          "start": 173,
+          "end": 178
         }
       ]
     },
     {
       "file": "./crates/node/src/main.rs",
       "function": "main",
-      "line": 90,
+      "line": 86,
       "cyclomatic": 1.0,
       "coverage": 0.0,
       "crap": 2.0,
       "uncovered": [
         {
-          "start": 90,
-          "end": 99
+          "start": 86,
+          "end": 95
         }
       ]
     },
     {
       "file": "./crates/node/src/main.rs",
       "function": "maybe_spawn_advertise",
-      "line": 374,
+      "line": 370,
       "cyclomatic": 2.0,
       "coverage": 0.0,
       "crap": 6.0,
       "uncovered": [
         {
-          "start": 374,
-          "end": 391
+          "start": 370,
+          "end": 387
         }
       ]
     },
     {
       "file": "./crates/node/src/main.rs",
       "function": "run",
-      "line": 103,
+      "line": 99,
       "cyclomatic": 30.0,
       "coverage": 0.0,
       "crap": 930.0,
       "uncovered": [
         {
-          "start": 103,
-          "end": 175
+          "start": 99,
+          "end": 171
         }
       ]
     },
     {
       "file": "./crates/node/src/main.rs",
       "function": "shutdown_metrics",
-      "line": 214,
+      "line": 210,
       "cyclomatic": 2.0,
       "coverage": 0.0,
       "crap": 6.0,
       "uncovered": [
         {
-          "start": 214,
-          "end": 222
+          "start": 210,
+          "end": 218
         }
       ]
     },
     {
       "file": "./crates/node/src/main.rs",
       "function": "shutdown_rpc_proxy",
-      "line": 267,
+      "line": 263,
       "cyclomatic": 2.0,
       "coverage": 0.0,
       "crap": 6.0,
       "uncovered": [
         {
-          "start": 267,
-          "end": 275
+          "start": 263,
+          "end": 271
         }
       ]
     },
     {
       "file": "./crates/node/src/main.rs",
       "function": "spawn_advertise",
-      "line": 340,
+      "line": 336,
       "cyclomatic": 4.0,
       "coverage": 0.0,
       "crap": 20.0,
       "uncovered": [
         {
-          "start": 340,
-          "end": 370
+          "start": 336,
+          "end": 366
         }
       ]
     },
     {
       "file": "./crates/node/src/main.rs",
       "function": "start_full_node",
-      "line": 647,
+      "line": 643,
       "cyclomatic": 8.0,
       "coverage": 0.0,
       "crap": 72.0,
       "uncovered": [
         {
-          "start": 647,
-          "end": 686
+          "start": 643,
+          "end": 682
         }
       ]
     },
     {
       "file": "./crates/node/src/main.rs",
       "function": "start_metrics_endpoint",
-      "line": 189,
+      "line": 185,
       "cyclomatic": 3.0,
       "coverage": 0.0,
       "crap": 12.0,
       "uncovered": [
         {
-          "start": 189,
-          "end": 211
+          "start": 185,
+          "end": 207
         }
       ]
     },
     {
       "file": "./crates/node/src/main.rs",
       "function": "start_rpc_proxy",
-      "line": 228,
+      "line": 224,
       "cyclomatic": 5.0,
       "coverage": 0.0,
       "crap": 30.0,
       "uncovered": [
         {
-          "start": 228,
-          "end": 264
+          "start": 224,
+          "end": 260
         }
       ]
     },
     {
       "file": "./crates/node/src/main.rs",
       "function": "start_sequencer",
-      "line": 442,
+      "line": 438,
       "cyclomatic": 22.0,
       "coverage": 0.0,
       "crap": 506.0,
       "uncovered": [
         {
-          "start": 442,
-          "end": 627
+          "start": 438,
+          "end": 623
         }
       ]
     },
@@ -3325,21 +3399,21 @@
     {
       "file": "./crates/node/src/rpc_proxy.rs",
       "function": "ProxyState::fmt",
-      "line": 215,
+      "line": 221,
       "cyclomatic": 1.0,
       "coverage": 0.0,
       "crap": 2.0,
       "uncovered": [
         {
-          "start": 215,
-          "end": 221
+          "start": 221,
+          "end": 227
         }
       ]
     },
     {
       "file": "./crates/node/src/rpc_proxy.rs",
       "function": "ProxyState::new",
-      "line": 227,
+      "line": 233,
       "cyclomatic": 5.0,
       "coverage": 100.0,
       "crap": 5.0
@@ -3351,6 +3425,20 @@
       "cyclomatic": 4.0,
       "coverage": 100.0,
       "crap": 4.0
+    },
+    {
+      "file": "./crates/node/src/rpc_proxy.rs",
+      "function": "RateLimiter::is_empty",
+      "line": 143,
+      "cyclomatic": 1.0,
+      "coverage": 0.0,
+      "crap": 2.0,
+      "uncovered": [
+        {
+          "start": 143,
+          "end": 145
+        }
+      ]
     },
     {
       "file": "./crates/node/src/rpc_proxy.rs",
@@ -3379,7 +3467,7 @@
     {
       "file": "./crates/node/src/rpc_proxy.rs",
       "function": "RateLimits::from_config",
-      "line": 183,
+      "line": 189,
       "cyclomatic": 4.0,
       "coverage": 100.0,
       "crap": 4.0
@@ -3403,7 +3491,7 @@
     {
       "file": "./crates/node/src/rpc_proxy.rs",
       "function": "build_router",
-      "line": 262,
+      "line": 268,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -3411,35 +3499,35 @@
     {
       "file": "./crates/node/src/rpc_proxy.rs",
       "function": "client_ip",
-      "line": 151,
+      "line": 157,
       "cyclomatic": 4.0,
       "coverage": 93.33333333333333,
       "crap": 4.004740740740741,
       "uncovered": [
         {
-          "start": 160,
-          "end": 160
+          "start": 166,
+          "end": 166
         }
       ]
     },
     {
       "file": "./crates/node/src/rpc_proxy.rs",
       "function": "handler",
-      "line": 335,
+      "line": 341,
       "cyclomatic": 12.0,
       "coverage": 94.8051948051948,
       "crap": 12.02018693062714,
       "uncovered": [
         {
-          "start": 444,
-          "end": 449
+          "start": 450,
+          "end": 455
         }
       ]
     },
     {
       "file": "./crates/node/src/rpc_proxy.rs",
       "function": "json_error",
-      "line": 314,
+      "line": 320,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -3455,14 +3543,14 @@
     {
       "file": "./crates/node/src/rpc_proxy.rs",
       "function": "serve",
-      "line": 274,
+      "line": 280,
       "cyclomatic": 4.0,
       "coverage": 0.0,
       "crap": 20.0,
       "uncovered": [
         {
-          "start": 274,
-          "end": 312
+          "start": 280,
+          "end": 318
         }
       ]
     },
@@ -7939,6 +8027,142 @@
       "crap": 12.0
     },
     {
+      "file": "./fuzz/fuzz_targets/carrier_inclusion.rs",
+      "function": "ScriptedSink::carrier_configured",
+      "line": 197,
+      "cyclomatic": 1.0,
+      "coverage": null,
+      "crap": 2.0
+    },
+    {
+      "file": "./fuzz/fuzz_targets/carrier_inclusion.rs",
+      "function": "ScriptedSink::ledger",
+      "line": 201,
+      "cyclomatic": 1.0,
+      "coverage": null,
+      "crap": 2.0
+    },
+    {
+      "file": "./fuzz/fuzz_targets/carrier_inclusion.rs",
+      "function": "ScriptedSink::observe_inclusion",
+      "line": 207,
+      "cyclomatic": 3.0,
+      "coverage": null,
+      "crap": 12.0
+    },
+    {
+      "file": "./fuzz/fuzz_targets/carrier_inclusion.rs",
+      "function": "ScriptedSink::pass",
+      "line": 119,
+      "cyclomatic": 1.0,
+      "coverage": null,
+      "crap": 2.0
+    },
+    {
+      "file": "./fuzz/fuzz_targets/carrier_inclusion.rs",
+      "function": "ScriptedSink::receipt_height",
+      "line": 126,
+      "cyclomatic": 6.0,
+      "coverage": null,
+      "crap": 42.0
+    },
+    {
+      "file": "./fuzz/fuzz_targets/carrier_inclusion.rs",
+      "function": "ScriptedSink::record_carrier_hash",
+      "line": 219,
+      "cyclomatic": 3.0,
+      "coverage": null,
+      "crap": 12.0
+    },
+    {
+      "file": "./fuzz/fuzz_targets/carrier_inclusion.rs",
+      "function": "ScriptedSink::send_raw",
+      "line": 162,
+      "cyclomatic": 6.0,
+      "coverage": null,
+      "crap": 42.0
+    },
+    {
+      "file": "./fuzz/fuzz_targets/carrier_inclusion.rs",
+      "function": "ScriptedSink::sign_carrier",
+      "line": 185,
+      "cyclomatic": 3.0,
+      "coverage": null,
+      "crap": 12.0
+    },
+    {
+      "file": "./fuzz/fuzz_targets/carrier_inclusion.rs",
+      "function": "ScriptedSink::tx_known",
+      "line": 145,
+      "cyclomatic": 4.0,
+      "coverage": null,
+      "crap": 20.0
+    },
+    {
+      "file": "./fuzz/fuzz_targets/carrier_inclusion.rs",
+      "function": "block_on",
+      "line": 235,
+      "cyclomatic": 4.0,
+      "coverage": null,
+      "crap": 20.0
+    },
+    {
+      "file": "./fuzz/fuzz_targets/carrier_inclusion.rs",
+      "function": "check_log_invariants",
+      "line": 603,
+      "cyclomatic": 3.0,
+      "coverage": null,
+      "crap": 12.0
+    },
+    {
+      "file": "./fuzz/fuzz_targets/carrier_inclusion.rs",
+      "function": "count_events",
+      "line": 537,
+      "cyclomatic": 20.0,
+      "coverage": null,
+      "crap": 420.0
+    },
+    {
+      "file": "./fuzz/fuzz_targets/carrier_inclusion.rs",
+      "function": "counter_value",
+      "line": 634,
+      "cyclomatic": 1.0,
+      "coverage": null,
+      "crap": 2.0
+    },
+    {
+      "file": "./fuzz/fuzz_targets/carrier_inclusion.rs",
+      "function": "decode_pool",
+      "line": 86,
+      "cyclomatic": 4.0,
+      "coverage": null,
+      "crap": 20.0
+    },
+    {
+      "file": "./fuzz/fuzz_targets/carrier_inclusion.rs",
+      "function": "decode_receipt",
+      "line": 78,
+      "cyclomatic": 4.0,
+      "coverage": null,
+      "crap": 20.0
+    },
+    {
+      "file": "./fuzz/fuzz_targets/carrier_inclusion.rs",
+      "function": "oracle_counters",
+      "line": 506,
+      "cyclomatic": 5.0,
+      "coverage": null,
+      "crap": 30.0
+    },
+    {
+      "file": "./fuzz/fuzz_targets/carrier_inclusion.rs",
+      "function": "oracle_pass",
+      "line": 384,
+      "cyclomatic": 22.0,
+      "coverage": null,
+      "crap": 506.0
+    },
+    {
       "file": "./fuzz/fuzz_targets/da_wire.rs",
       "function": "block_from",
       "line": 26,
@@ -8076,11 +8300,11 @@
     }
   ],
   "diagnostics": {
-    "analyzed_files": 57,
+    "analyzed_files": 58,
     "lcov_files": 41,
     "matched_files": 40,
     "source_only": {
-      "count": 17,
+      "count": 18,
       "examples": [
         "./crates/p2p/tests/net.rs",
         "./crates/sui/examples/exit_gas_bench.rs",

@@ -2,21 +2,6 @@
 
 #![forbid(unsafe_code)]
 
-mod bridge;
-mod carrier;
-mod config;
-mod full_node;
-mod gas;
-mod inbox;
-mod keyring;
-mod mcp;
-mod metrics;
-mod rotation;
-mod rpc_proxy;
-mod runner;
-mod settlement;
-mod store;
-
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -28,7 +13,18 @@ use tracing::{info, warn};
 
 use podseq_core::runtime::{RunnerTrait as _, Supervisor as _};
 
-use config::{Config, P2pConfig as ConfigP2p};
+use podseq::bridge;
+use podseq::config::{Config, P2pConfig as ConfigP2p};
+use podseq::full_node;
+use podseq::gas;
+use podseq::inbox;
+use podseq::keyring;
+use podseq::mcp;
+use podseq::metrics;
+use podseq::rotation;
+use podseq::rpc_proxy;
+use podseq::runner;
+use podseq::settlement;
 
 #[derive(Debug, Parser)]
 #[command(name = "podseq", version, about = "EVM L2 sequencer on Walrus and Sui")]
@@ -690,7 +686,7 @@ mod advertise_tests {
     use super::*;
 
     fn base_config() -> Config {
-        Config::from_str("[reth]\njwt_path = \"jwt.hex\"\n").unwrap()
+        Config::parse_str("[reth]\njwt_path = \"jwt.hex\"\n").unwrap()
     }
 
     fn with_key_file(config: &mut Config) -> std::path::PathBuf {

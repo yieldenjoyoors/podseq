@@ -532,11 +532,11 @@ impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("reading config from {}", path.display()))?;
-        Self::from_str(&text)
+        Self::parse_str(&text)
     }
 
     /// Parses config from a TOML string.
-    pub fn from_str(text: &str) -> Result<Self> {
+    pub fn parse_str(text: &str) -> Result<Self> {
         toml::from_str(text).context("parsing config TOML")
     }
 
@@ -610,7 +610,7 @@ settlement_package_id = "0xabc"
 [signer]
 key_path = "sequencer.key"
 "#;
-        let config = Config::from_str(toml).unwrap();
+        let config = Config::parse_str(toml).unwrap();
         assert_eq!(config.reth.engine_url, "http://localhost:8551");
         assert_eq!(config.walrus.epochs, 5);
         assert_eq!(config.sui.settlement_package_id.as_deref(), Some("0xabc"));
@@ -619,10 +619,10 @@ key_path = "sequencer.key"
 
     #[test]
     fn sui_commit_state_roots_defaults_on_and_pins_off() {
-        let config = Config::from_str("[reth]\njwt_path = \"jwt.hex\"\n").unwrap();
+        let config = Config::parse_str("[reth]\njwt_path = \"jwt.hex\"\n").unwrap();
         assert!(config.sui.commit_state_roots);
 
-        let config = Config::from_str(
+        let config = Config::parse_str(
             "[reth]\njwt_path = \"jwt.hex\"\n\n[sui]\ncommit_state_roots = false\n",
         )
         .unwrap();
@@ -631,10 +631,10 @@ key_path = "sequencer.key"
 
     #[test]
     fn sui_verify_state_roots_defaults_on_and_pins_off() {
-        let config = Config::from_str("[reth]\njwt_path = \"jwt.hex\"\n").unwrap();
+        let config = Config::parse_str("[reth]\njwt_path = \"jwt.hex\"\n").unwrap();
         assert!(config.sui.verify_state_roots);
 
-        let config = Config::from_str(
+        let config = Config::parse_str(
             "[reth]\njwt_path = \"jwt.hex\"\n\n[sui]\nverify_state_roots = false\n",
         )
         .unwrap();
@@ -643,7 +643,7 @@ key_path = "sequencer.key"
 
     #[test]
     fn gas_topup_fields_default_to_the_policy_defaults() {
-        let config = Config::from_str("[reth]\njwt_path = \"jwt.hex\"\n").unwrap();
+        let config = Config::parse_str("[reth]\njwt_path = \"jwt.hex\"\n").unwrap();
         let policy = podseq_sui::gas::TopUpPolicy::default();
         assert_eq!(config.sui.reserve_key_path, None);
         assert_eq!(config.sui.gas_min_balance_mist, policy.min_balance_mist);
@@ -653,7 +653,7 @@ key_path = "sequencer.key"
 
     #[test]
     fn gas_topup_fields_parse_from_toml() {
-        let config = Config::from_str(
+        let config = Config::parse_str(
             "[reth]\njwt_path = \"jwt.hex\"\n\n[sui]\nreserve_key_path = \"reserve.key\"\ngas_min_balance_mist = 1000\ngas_topup_amount_mist = 2000\ngas_reserve_floor_mist = 500\n",
         )
         .unwrap();
@@ -672,7 +672,7 @@ key_path = "sequencer.key"
 [reth]
 jwt_path = "jwt.hex"
 "#;
-        let config = Config::from_str(toml).unwrap();
+        let config = Config::parse_str(toml).unwrap();
         assert_eq!(config.reth.engine_url, "http://localhost:8551");
         assert!(config.walrus.publisher_url.contains("walrus-testnet"));
         assert_eq!(config.walrus.epochs, podseq_sui::MAX_EPOCHS);
@@ -685,14 +685,14 @@ jwt_path = "jwt.hex"
 [reth]
 engine_url = "http://localhost:8551"
 "#;
-        assert!(Config::from_str(toml).is_err());
+        assert!(Config::parse_str(toml).is_err());
     }
 
     #[test]
     fn roundtrips_through_serialize() {
         let config = Config::testnet();
         let serialized = toml::to_string(&config).unwrap();
-        let parsed = Config::from_str(&serialized).unwrap();
+        let parsed = Config::parse_str(&serialized).unwrap();
         assert_eq!(parsed.reth.jwt_path, config.reth.jwt_path);
         assert_eq!(parsed.walrus.epochs, config.walrus.epochs);
     }
@@ -701,7 +701,7 @@ engine_url = "http://localhost:8551"
     fn bridge_defaults() {
         // The Bridge is a genesis predeploy at a fixed address, and the chain id
         // is read from Reth.
-        let config = Config::from_str("[reth]\njwt_path = \"jwt.hex\"\n").unwrap();
+        let config = Config::parse_str("[reth]\njwt_path = \"jwt.hex\"\n").unwrap();
         let bridge = &config.bridge;
         assert!(!bridge.enabled);
         assert_eq!(
@@ -723,7 +723,7 @@ cap_id = "0xcap"
 vault_id = "0xvault"
 l2_relayer_key_path = "relayer.key"
 "#;
-        let config = Config::from_str(toml).unwrap();
+        let config = Config::parse_str(toml).unwrap();
         assert!(config.bridge.enabled);
         assert_eq!(config.bridge.cap_id.as_deref(), Some("0xcap"));
         assert_eq!(config.bridge.vault_id.as_deref(), Some("0xvault"));
@@ -731,7 +731,7 @@ l2_relayer_key_path = "relayer.key"
 
     #[test]
     fn metrics_defaults_when_missing() {
-        let config = Config::from_str("[reth]\njwt_path = \"jwt.hex\"\n").unwrap();
+        let config = Config::parse_str("[reth]\njwt_path = \"jwt.hex\"\n").unwrap();
         assert!(!config.metrics.enabled);
         assert_eq!(config.metrics.listen_addr, "0.0.0.0:9090");
     }
@@ -746,7 +746,7 @@ jwt_path = "jwt.hex"
 enabled = true
 listen_addr = "127.0.0.1:9100"
 "#;
-        let config = Config::from_str(toml).unwrap();
+        let config = Config::parse_str(toml).unwrap();
         assert!(config.metrics.enabled);
         assert_eq!(config.metrics.listen_addr, "127.0.0.1:9100");
     }
@@ -755,14 +755,14 @@ listen_addr = "127.0.0.1:9100"
     fn metrics_roundtrips_through_serialize() {
         let config = Config::testnet();
         let serialized = toml::to_string(&config).unwrap();
-        let parsed = Config::from_str(&serialized).unwrap();
+        let parsed = Config::parse_str(&serialized).unwrap();
         assert_eq!(parsed.metrics.enabled, config.metrics.enabled);
         assert_eq!(parsed.metrics.listen_addr, config.metrics.listen_addr);
     }
 
     #[test]
     fn rpc_proxy_defaults_when_missing() {
-        let config = Config::from_str("[reth]\njwt_path = \"jwt.hex\"\n").unwrap();
+        let config = Config::parse_str("[reth]\njwt_path = \"jwt.hex\"\n").unwrap();
         let proxy = &config.rpc_proxy;
         assert!(!proxy.enabled);
         assert_eq!(proxy.listen_addr, "0.0.0.0:18545");
@@ -790,7 +790,7 @@ max_body_bytes = 4096
 max_in_flight = 8
 trusted_proxies = ["10.0.0.1", "10.0.0.2"]
 "#;
-        let config = Config::from_str(toml).unwrap();
+        let config = Config::parse_str(toml).unwrap();
         let proxy = &config.rpc_proxy;
         assert!(proxy.enabled);
         assert_eq!(proxy.listen_addr, "0.0.0.0:18545");
@@ -812,7 +812,7 @@ trusted_proxies = ["10.0.0.1", "10.0.0.2"]
     fn rpc_proxy_roundtrips_through_serialize() {
         let config = Config::testnet();
         let serialized = toml::to_string(&config).unwrap();
-        let parsed = Config::from_str(&serialized).unwrap();
+        let parsed = Config::parse_str(&serialized).unwrap();
         assert_eq!(parsed.rpc_proxy, config.rpc_proxy);
     }
 
@@ -834,7 +834,7 @@ trusted_proxies = ["10.0.0.1", "10.0.0.2"]
         let path = dir.join("podseq.toml");
         std::fs::write(&path, "[reth]\njwt_path = \"old.hex\"\n").unwrap();
 
-        let mut config = Config::from_str("[reth]\njwt_path = \"jwt.hex\"\n").unwrap();
+        let mut config = Config::parse_str("[reth]\njwt_path = \"jwt.hex\"\n").unwrap();
         config.sui.registry_id = Some("0xreg".into());
         config.save(&path).unwrap();
 
@@ -854,7 +854,7 @@ trusted_proxies = ["10.0.0.1", "10.0.0.2"]
         let path = dir.join("podseq.toml");
         std::fs::write(&path, "[reth]\njwt_path = \"old.hex\"\n").unwrap();
 
-        let mut config = Config::from_str("[reth]\njwt_path = \"jwt.hex\"\n").unwrap();
+        let mut config = Config::parse_str("[reth]\njwt_path = \"jwt.hex\"\n").unwrap();
         config.sui.registry_id = Some("0xreg".into());
         config
             .write(&path, |_, _| Err(std::io::Error::from_raw_os_error(16)))

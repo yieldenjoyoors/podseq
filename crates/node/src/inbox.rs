@@ -523,12 +523,128 @@ async fn run_poller(
     info!("force-inclusion poller stopped");
 }
 
+/// The crash-safe ledger the inclusion core drives: inclusion markers and
+/// carrier-hash persistence, both store-backed so a crash re-derives the
+/// same state.
+pub trait SubmissionLedger: Send + Sync {
+    /// Marks `nonce` included at `height`. Idempotent at the same height;
+    /// refuses a second inclusion at a different height or an untracked
+    /// nonce (local corruption signal — the caller aborts the pass).
+    fn observe_inclusion(&self, nonce: u64, height: u64) -> Result<(), TrackerError>;
+    /// Sets or clears the carrier hash for `nonce`. `Some` must be recorded
+    /// before the carrier enters the pool (persist-before-pool).
+    fn record_carrier_hash(&self, nonce: u64, hash: Option<B256>) -> Result<(), TrackerError>;
+}
+
+/// The L2 seam the inclusion decision core drives: receipt queries, pool
+/// submission, and carrier signing. The production [`HttpSink`] wraps the
+/// integration's HTTP client and tracker; the fuzz harness serves a scripted
+/// sink so the same decision code runs against adversarial L2 behavior.
+pub trait SubmissionSink: Send + Sync {
+    /// Receipt height for `hash`; `None` when the chain does not know it.
+    fn receipt_height(&self, hash: B256) -> SinkFuture<'_, anyhow::Result<Option<u64>>>;
+    /// Whether the pool still knows `hash` (in flight or mined).
+    fn tx_known(&self, hash: B256) -> SinkFuture<'_, anyhow::Result<bool>>;
+    /// Submits raw bytes to the pool. Takes the bytes by value: the returned
+    /// future borrows only `self`.
+    fn send_raw(&self, raw: Vec<u8>) -> SinkFuture<'_, Result<String, RawSubmitError>>;
+    /// Signs a carrier wrapping `raw` for inbox `nonce`; the hash is what
+    /// the receipt guard watches, the envelope is what enters the pool.
+    /// Takes the bytes by value: the returned future borrows only `self`.
+    fn sign_carrier(
+        &self,
+        nonce: u64,
+        raw: Vec<u8>,
+    ) -> SinkFuture<'_, anyhow::Result<(B256, Vec<u8>)>>;
+    /// Whether the carrier path is configured (an operator key exists).
+    fn carrier_configured(&self) -> bool;
+    /// The crash-safe ledger.
+    fn ledger(&self) -> &dyn SubmissionLedger;
+}
+
+/// Boxed future type for the sink's async operations.
+pub type SinkFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
+/// Production [`SubmissionSink`] over the integration's HTTP client and
+/// tracker. Thin on purpose: every decision stays in the generic core.
+pub struct HttpSink<'a> {
+    http: &'a reqwest::Client,
+    l2_rpc_url: &'a str,
+    carrier: Option<&'a CarrierSigner>,
+    tracker: &'a InboxTracker,
+}
+
+impl<'a> HttpSink<'a> {
+    /// Wraps the integration for one poll pass.
+    pub fn new(integration: &'a InboxIntegration) -> Self {
+        Self {
+            http: &integration.http,
+            l2_rpc_url: &integration.l2_rpc_url,
+            carrier: integration.carrier.as_ref(),
+            tracker: &integration.tracker,
+        }
+    }
+}
+
+impl SubmissionSink for HttpSink<'_> {
+    fn receipt_height(&self, hash: B256) -> SinkFuture<'_, anyhow::Result<Option<u64>>> {
+        Box::pin(eth_get_transaction_receipt_height(
+            self.http,
+            self.l2_rpc_url,
+            hash,
+        ))
+    }
+
+    fn tx_known(&self, hash: B256) -> SinkFuture<'_, anyhow::Result<bool>> {
+        Box::pin(eth_transaction_in_pool(self.http, self.l2_rpc_url, hash))
+    }
+
+    fn send_raw(&self, raw: Vec<u8>) -> SinkFuture<'_, Result<String, RawSubmitError>> {
+        let http = self.http.clone();
+        let url = self.l2_rpc_url.to_string();
+        Box::pin(async move { send_raw_classified(&http, &url, &raw).await })
+    }
+
+    fn sign_carrier(
+        &self,
+        nonce: u64,
+        raw: Vec<u8>,
+    ) -> SinkFuture<'_, anyhow::Result<(B256, Vec<u8>)>> {
+        let Some(carrier) = self.carrier else {
+            return Box::pin(std::future::ready(Err(anyhow::anyhow!(
+                "no carrier key configured"
+            ))));
+        };
+        let http = self.http.clone();
+        let url = self.l2_rpc_url.to_string();
+        Box::pin(async move { sign_carrier_tx(&http, &url, carrier, nonce, &raw).await })
+    }
+
+    fn carrier_configured(&self) -> bool {
+        self.carrier.is_some()
+    }
+
+    fn ledger(&self) -> &dyn SubmissionLedger {
+        self.tracker
+    }
+}
+
+impl SubmissionLedger for InboxTracker {
+    fn observe_inclusion(&self, nonce: u64, height: u64) -> Result<(), TrackerError> {
+        InboxTracker::observe_inclusion(self, nonce, height)
+    }
+
+    fn record_carrier_hash(&self, nonce: u64, hash: Option<B256>) -> Result<(), TrackerError> {
+        InboxTracker::record_carrier_hash(self, nonce, hash)
+    }
+}
+
 /// Per-poll-loop bookkeeping for repeat failures: the first failure of a
 /// nonce warns; the same failure stays quiet on later passes until the
 /// message changes. In-memory only, so a restart warns again rather than
 /// silently swallowing a new failure class.
 #[derive(Default)]
-pub(crate) struct PollState {
+pub struct PollState {
     warned: std::collections::BTreeMap<u64, String>,
 }
 
@@ -574,8 +690,9 @@ async fn poll_pass(
         );
     }
 
+    let sink = HttpSink::new(integration);
     for submission in tracker.pending_submissions()? {
-        process_submission(integration, metrics, state, &submission).await?;
+        process_submission(&sink, metrics, state, &submission).await?;
     }
     Ok(())
 }
@@ -592,10 +709,8 @@ enum GuardOutcome {
 
 /// Crash-replay guard (mirrors the bridge relayer): a mined transaction must
 /// sync its marker, never be re-sent to the pool.
-async fn receipt_guard(integration: &InboxIntegration, tx_hash: B256) -> GuardOutcome {
-    match eth_get_transaction_receipt_height(&integration.http, &integration.l2_rpc_url, tx_hash)
-        .await
-    {
+async fn receipt_guard(sink: &dyn SubmissionSink, tx_hash: B256) -> GuardOutcome {
+    match sink.receipt_height(tx_hash).await {
         Ok(Some(height)) => GuardOutcome::Mined(height),
         Ok(None) => GuardOutcome::Pending,
         Err(e) => GuardOutcome::Failed(e),
@@ -617,24 +732,14 @@ enum CarrierGuard {
     Failed(anyhow::Error),
 }
 
-async fn carrier_guard(integration: &InboxIntegration, carrier_hash: B256) -> CarrierGuard {
-    match eth_get_transaction_receipt_height(
-        &integration.http,
-        &integration.l2_rpc_url,
-        carrier_hash,
-    )
-    .await
-    {
+async fn carrier_guard(sink: &dyn SubmissionSink, carrier_hash: B256) -> CarrierGuard {
+    match sink.receipt_height(carrier_hash).await {
         Ok(Some(height)) => CarrierGuard::Mined(height),
-        Ok(None) => {
-            match eth_transaction_in_pool(&integration.http, &integration.l2_rpc_url, carrier_hash)
-                .await
-            {
-                Ok(true) => CarrierGuard::InFlight,
-                Ok(false) => CarrierGuard::Lost,
-                Err(e) => CarrierGuard::Failed(e),
-            }
-        }
+        Ok(None) => match sink.tx_known(carrier_hash).await {
+            Ok(true) => CarrierGuard::InFlight,
+            Ok(false) => CarrierGuard::Lost,
+            Err(e) => CarrierGuard::Failed(e),
+        },
         Err(e) => CarrierGuard::Failed(e),
     }
 }
@@ -667,16 +772,16 @@ async fn eth_transaction_in_pool(
 
 /// One pending submission: guard raw, guard carrier, then submit. A failure
 /// tied to this nonce never aborts the pass - see [`poll_pass`].
-async fn process_submission(
-    integration: &InboxIntegration,
+pub async fn process_submission<S: SubmissionSink>(
+    sink: &S,
     metrics: &PodseqMetrics,
     state: &mut PollState,
     submission: &TrackedSubmission,
 ) -> anyhow::Result<()> {
     let nonce = submission.nonce;
-    match receipt_guard(integration, submission.tx_hash).await {
+    match receipt_guard(sink, submission.tx_hash).await {
         GuardOutcome::Mined(height) => {
-            integration.tracker().observe_inclusion(nonce, height)?;
+            sink.ledger().observe_inclusion(nonce, height)?;
             info!(
                 nonce,
                 height, "forced transaction already mined; inclusion marker synced"
@@ -698,9 +803,9 @@ async fn process_submission(
     }
 
     if let Some(carrier_hash) = submission.carrier_hash {
-        match carrier_guard(integration, carrier_hash).await {
+        match carrier_guard(sink, carrier_hash).await {
             CarrierGuard::Mined(height) => {
-                integration.tracker().observe_inclusion(nonce, height)?;
+                sink.ledger().observe_inclusion(nonce, height)?;
                 info!(
                     nonce,
                     height, "carrier transaction mined; carried bytes are on-chain record"
@@ -717,7 +822,7 @@ async fn process_submission(
                 return Ok(());
             }
             CarrierGuard::Lost => {
-                integration.tracker().record_carrier_hash(nonce, None)?;
+                sink.ledger().record_carrier_hash(nonce, None)?;
             }
             CarrierGuard::Failed(e) => {
                 record_failure(
@@ -732,25 +837,19 @@ async fn process_submission(
         }
     }
 
-    submit_pending(integration, metrics, state, submission).await;
+    submit_pending(sink, metrics, state, submission).await;
     Ok(())
 }
 
 /// (Re-)submits the raw bytes to Reth's pool; on a pool rejection, carries
 /// the submission instead.
-async fn submit_pending(
-    integration: &InboxIntegration,
+async fn submit_pending<S: SubmissionSink>(
+    sink: &S,
     metrics: &PodseqMetrics,
     state: &mut PollState,
     submission: &TrackedSubmission,
 ) {
-    match send_raw_classified(
-        &integration.http,
-        &integration.l2_rpc_url,
-        &submission.tx_bytes,
-    )
-    .await
-    {
+    match sink.send_raw(submission.tx_bytes.clone()).await {
         Ok(hash) => {
             debug!(
                 nonce = submission.nonce,
@@ -761,7 +860,7 @@ async fn submit_pending(
         }
         Err(RawSubmitError::Rejected { message }) => {
             let message = format!("pool rejected the submission: {message}");
-            if integration.carrier.is_some() {
+            if sink.carrier_configured() {
                 // The rejection is the expected first act of the carrier
                 // path; the carrier's own outcome is what gets counted.
                 warn_once(
@@ -770,7 +869,7 @@ async fn submit_pending(
                     &message,
                     "forced transaction not accepted by the pool",
                 );
-                submit_carrier(integration, metrics, state, submission).await;
+                submit_carrier(sink, metrics, state, submission).await;
             } else {
                 record_failure(
                     metrics,
@@ -797,25 +896,17 @@ async fn submit_pending(
 /// pool refused. Without a carrier key configured this is a no-op: the entry
 /// stays pending and its deadline halts the chain, the honest outcome for
 /// bytes the chain refuses to carry.
-async fn submit_carrier(
-    integration: &InboxIntegration,
+async fn submit_carrier<S: SubmissionSink>(
+    sink: &S,
     metrics: &PodseqMetrics,
     state: &mut PollState,
     submission: &TrackedSubmission,
 ) {
-    let Some(carrier) = integration.carrier.as_ref() else {
+    if !sink.carrier_configured() {
         return;
-    };
+    }
     let nonce = submission.nonce;
-    let (tx_hash, raw) = match sign_carrier_tx(
-        &integration.http,
-        &integration.l2_rpc_url,
-        carrier,
-        nonce,
-        &submission.tx_bytes,
-    )
-    .await
-    {
+    let (tx_hash, raw) = match sink.sign_carrier(nonce, submission.tx_bytes.clone()).await {
         Ok(pair) => pair,
         Err(e) => {
             record_failure(
@@ -831,10 +922,7 @@ async fn submit_carrier(
     };
     // Persist BEFORE the pool: a crash after acceptance still knows which
     // receipt to watch.
-    if let Err(e) = integration
-        .tracker()
-        .record_carrier_hash(nonce, Some(tx_hash))
-    {
+    if let Err(e) = sink.ledger().record_carrier_hash(nonce, Some(tx_hash)) {
         record_failure(
             metrics,
             state,
@@ -844,7 +932,7 @@ async fn submit_carrier(
         );
         return;
     }
-    match send_raw_classified(&integration.http, &integration.l2_rpc_url, &raw).await {
+    match sink.send_raw(raw).await {
         Ok(_) => {
             debug!(
                 nonce,
@@ -2669,5 +2757,220 @@ mod tests {
         prometheus_client::encoding::text::encode(&mut buffer, &metrics.registry).unwrap();
         assert!(buffer.contains("podseq_inbox_submit_failures_total 1"));
         let _ = state;
+    }
+
+    /// A fully scripted [`SubmissionSink`] with a call log, so the seam tests
+    /// pin the decision core's call ORDER (persist-before-pool) without
+    /// sockets. The fuzz harness `carrier_inclusion` drives the same core
+    /// through the same trait with adversarial scripts.
+    struct ScriptedSink {
+        carrier_configured: bool,
+        raw_receipt: Result<Option<u64>, String>,
+        carrier_receipt: Result<Option<u64>, String>,
+        carrier_known: Result<bool, String>,
+        raw_submit: Result<String, RawSubmitError>,
+        carrier_submit: Result<String, RawSubmitError>,
+        sign: Result<(B256, Vec<u8>), String>,
+        persist: Result<(), String>,
+        observe: Result<(), String>,
+        submission_bytes: Vec<u8>,
+        state: std::sync::Mutex<ScriptedState>,
+    }
+
+    #[derive(Default)]
+    struct ScriptedState {
+        carrier_hash: Option<B256>,
+        log: Vec<&'static str>,
+    }
+
+    impl Default for ScriptedSink {
+        fn default() -> Self {
+            Self {
+                carrier_configured: true,
+                raw_receipt: Ok(None),
+                carrier_receipt: Ok(None),
+                carrier_known: Ok(false),
+                raw_submit: Err(RawSubmitError::Rejected {
+                    message: "scripted rejection".into(),
+                }),
+                carrier_submit: Ok("0xaccepted".into()),
+                sign: Ok((B256::from([0xaa; 32]), vec![0xc0; 8])),
+                persist: Ok(()),
+                observe: Ok(()),
+                submission_bytes: vec![1, 2, 3],
+                state: std::sync::Mutex::new(ScriptedState::default()),
+            }
+        }
+    }
+
+    impl ScriptedSink {
+        fn log(&self) -> Vec<&'static str> {
+            self.state.lock().unwrap().log.clone()
+        }
+    }
+
+    impl SubmissionSink for ScriptedSink {
+        fn receipt_height(&self, hash: B256) -> SinkFuture<'_, anyhow::Result<Option<u64>>> {
+            let carrier = hash == B256::from([0xbb; 32]);
+            self.state.lock().unwrap().log.push("RawReceipt");
+            let answer = if carrier {
+                self.carrier_receipt.clone()
+            } else {
+                self.raw_receipt.clone()
+            };
+            Box::pin(std::future::ready(answer.map_err(|e| anyhow::anyhow!(e))))
+        }
+
+        fn tx_known(&self, _hash: B256) -> SinkFuture<'_, anyhow::Result<bool>> {
+            self.state.lock().unwrap().log.push("Known");
+            Box::pin(std::future::ready(
+                self.carrier_known.clone().map_err(|e| anyhow::anyhow!(e)),
+            ))
+        }
+
+        fn send_raw(&self, raw: Vec<u8>) -> SinkFuture<'_, Result<String, RawSubmitError>> {
+            let carrier = raw != self.submission_bytes;
+            self.state
+                .lock()
+                .unwrap()
+                .log
+                .push(if carrier { "SendRawCarrier" } else { "SendRaw" });
+            Box::pin(std::future::ready({
+                if carrier {
+                    self.carrier_submit.clone()
+                } else {
+                    self.raw_submit.clone()
+                }
+                .map(|_| format!("0x{}", hex::encode(&raw)))
+            }))
+        }
+
+        fn sign_carrier(
+            &self,
+            _nonce: u64,
+            _raw: Vec<u8>,
+        ) -> SinkFuture<'_, anyhow::Result<(B256, Vec<u8>)>> {
+            self.state.lock().unwrap().log.push("Sign");
+            Box::pin(std::future::ready(
+                self.sign.clone().map_err(|e| anyhow::anyhow!(e)),
+            ))
+        }
+
+        fn carrier_configured(&self) -> bool {
+            self.carrier_configured
+        }
+
+        fn ledger(&self) -> &dyn SubmissionLedger {
+            self
+        }
+    }
+
+    impl SubmissionLedger for ScriptedSink {
+        fn observe_inclusion(&self, _nonce: u64, _height: u64) -> Result<(), TrackerError> {
+            let mut state = self.state.lock().unwrap();
+            state.log.push("Included");
+            self.observe.clone().map_err(TrackerError::Corrupt)
+        }
+
+        fn record_carrier_hash(&self, _nonce: u64, hash: Option<B256>) -> Result<(), TrackerError> {
+            let mut state = self.state.lock().unwrap();
+            state.log.push(if self.persist.is_ok() {
+                "Persist"
+            } else {
+                "PersistErr"
+            });
+            self.persist.clone().map_err(TrackerError::Corrupt)?;
+            state.carrier_hash = hash;
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn carrier_is_persisted_before_it_enters_the_pool() {
+        let sink = ScriptedSink::default();
+        let metrics = PodseqMetrics::new();
+        let mut state = PollState::default();
+        let submission = TrackedSubmission {
+            nonce: 4,
+            tx_bytes: sink.submission_bytes.clone(),
+            tx_hash: B256::from([0x22; 32]),
+            carrier_hash: None,
+            deadline_ms: 1,
+            deadline_height: 10,
+            first_seen_height: 1,
+        };
+
+        process_submission(&sink, &metrics, &mut state, &submission)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            sink.log(),
+            ["RawReceipt", "SendRaw", "Sign", "Persist", "SendRawCarrier"],
+            "the carrier hash is durable before the carrier can enter the pool"
+        );
+        let mut buffer = String::new();
+        prometheus_client::encoding::text::encode(&mut buffer, &metrics.registry).unwrap();
+        assert!(buffer.contains("podseq_inbox_carriers_total 1"));
+        assert!(!buffer.contains("podseq_inbox_submit_failures_total 1"));
+        assert!(sink.state.lock().unwrap().carrier_hash.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_persist_failure_keeps_the_carrier_out_of_the_pool() {
+        let sink = ScriptedSink {
+            persist: Err("disk full".into()),
+            ..ScriptedSink::default()
+        };
+        let metrics = PodseqMetrics::new();
+        let mut state = PollState::default();
+        let submission = TrackedSubmission {
+            nonce: 4,
+            tx_bytes: sink.submission_bytes.clone(),
+            tx_hash: B256::from([0x22; 32]),
+            carrier_hash: None,
+            deadline_ms: 1,
+            deadline_height: 10,
+            first_seen_height: 1,
+        };
+
+        process_submission(&sink, &metrics, &mut state, &submission)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            sink.log(),
+            ["RawReceipt", "SendRaw", "Sign", "PersistErr"],
+            "no pool call after a failed persist: a submitted carrier nobody \
+             watches is a lost inclusion"
+        );
+        let mut buffer = String::new();
+        prometheus_client::encoding::text::encode(&mut buffer, &metrics.registry).unwrap();
+        assert!(buffer.contains("podseq_inbox_submit_failures_total 1"));
+        assert!(!buffer.contains("podseq_inbox_carriers_total 1"));
+    }
+
+    #[tokio::test]
+    async fn an_inclusion_store_error_aborts_the_pass() {
+        let sink = ScriptedSink {
+            raw_receipt: Ok(Some(7)),
+            observe: Err("corrupt marker".into()),
+            ..ScriptedSink::default()
+        };
+        let metrics = PodseqMetrics::new();
+        let mut state = PollState::default();
+        let submission = TrackedSubmission {
+            nonce: 4,
+            tx_bytes: sink.submission_bytes.clone(),
+            tx_hash: B256::from([0x22; 32]),
+            carrier_hash: None,
+            deadline_ms: 1,
+            deadline_height: 10,
+            first_seen_height: 1,
+        };
+
+        let result = process_submission(&sink, &metrics, &mut state, &submission).await;
+
+        assert!(result.is_err(), "store errors are local corruption: abort");
     }
 }
