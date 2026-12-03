@@ -91,7 +91,7 @@ impl EngineOps for Engine {
 
 /// Verdict of the applied-block integrity gate.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum BlockRejection {
+pub enum BlockRejection {
     /// Reth is still evaluating the payload's parent chain.
     Syncing,
     /// Reth judged the payload invalid against its own chain.
@@ -106,7 +106,7 @@ enum BlockRejection {
 
 /// Whether a block was applied to the head or rejected by the gate.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum ApplyOutcome {
+pub enum ApplyOutcome {
     Applied,
     Rejected(BlockRejection),
 }
@@ -182,6 +182,75 @@ impl BlockGate {
     }
 }
 
+/// The applied-block integrity gate: the per-block decision core guarding
+/// the head. `precheck` runs the source-data checks — payload/header
+/// binding, append-path chaining — before any engine call; `admit` runs the
+/// execution verdict and advances the head only on a pass. The engine call
+/// sits exactly between the halves, which is why they are separate.
+///
+/// Public so the fuzz workspace drives the same decision core the node
+/// runs; `admit` assumes `precheck` returned `None`, mirroring the
+/// production call order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IntegrityGate {
+    head: B256,
+    head_height: u64,
+}
+
+impl IntegrityGate {
+    pub fn new(head: B256, head_height: u64) -> Self {
+        Self { head, head_height }
+    }
+
+    /// The verified head cursor: block hash and its height.
+    pub fn position(&self) -> (B256, u64) {
+        (self.head, self.head_height)
+    }
+
+    /// The payload is what a source (peer, aggregator) served; the header is
+    /// what the sequencer signed. The two must describe the same block, and
+    /// a block above the head must chain onto it, before any engine work.
+    /// Heights at or below the head are the equivocation re-apply path and
+    /// pass through; the verdict adjudicates them.
+    pub fn precheck(
+        &self,
+        header: &Header,
+        payload: &ExecutionPayloadV3,
+    ) -> Option<BlockRejection> {
+        if let Some(rejection) = bind_payload_to_header(header, payload) {
+            return Some(rejection);
+        }
+        if header.height > self.head_height
+            && (header.height != self.head_height + 1 || header.parent_hash != self.head.0)
+        {
+            return Some(BlockRejection::ParentMismatch {
+                expected: self.head,
+                actual: B256::from(header.parent_hash),
+            });
+        }
+        None
+    }
+
+    /// Reth's verdict binds the payload to execution: VALID means the
+    /// post-state matched the payload's claimed state root against the
+    /// claimed parent on Reth's own chain. The validated hash must equal
+    /// the payload's own block hash. On a pass the head advances to the
+    /// payload's block hash at the header's height; a rejection leaves it.
+    pub fn admit(
+        &mut self,
+        header: &Header,
+        payload: &ExecutionPayloadV3,
+        status: &PayloadStatus,
+    ) -> ApplyOutcome {
+        if let Some(rejection) = execution_verdict(status, payload) {
+            return ApplyOutcome::Rejected(rejection);
+        }
+        self.head = payload.payload_inner.payload_inner.block_hash;
+        self.head_height = header.height;
+        ApplyOutcome::Applied
+    }
+}
+
 /// Reconstructs the chain from DA + settlement, feeding blocks to Reth.
 pub struct FullNode {
     ops: Box<dyn EngineOps>,
@@ -190,10 +259,11 @@ pub struct FullNode {
     rpc_url: String,
     poll_interval: Duration,
     synced_height: u64,
-    head: B256,
-    /// Height of `head`. Tracked so the DA path can tell whether a settled
-    /// block was already applied (via p2p) and only needs finalizing.
-    head_height: u64,
+    /// The verified head cursor. Owned by the integrity gate so a rejected
+    /// block structurally cannot move it; the DA path reads the height to
+    /// tell whether a settled block was already applied (via p2p) and only
+    /// needs finalizing.
+    integrity: IntegrityGate,
     safe: B256,
     finalized: B256,
     /// Restored fork-choice hashes from `state.json`; used to skip the Reth
@@ -309,8 +379,7 @@ impl FullNode {
             rpc_url: config.sui.rpc_url.clone(),
             poll_interval,
             synced_height,
-            head: B256::ZERO,
-            head_height: synced_height,
+            integrity: IntegrityGate::new(B256::ZERO, synced_height),
             safe: B256::ZERO,
             finalized: B256::ZERO,
             persisted_forkchoice,
@@ -334,28 +403,28 @@ impl FullNode {
         // block. Falls back to Reth on first run (or an unreadable state file).
         match self.persisted_forkchoice.take() {
             Some((head, safe, finalized)) => {
-                self.head = head;
-                self.head_height = self.synced_height;
+                self.integrity = IntegrityGate::new(head, self.synced_height);
                 self.safe = safe;
                 self.finalized = finalized;
-                info!(head = ?self.head, "full node: starting sync from persisted head");
+                info!(head = ?head, "full node: starting sync from persisted head");
             }
             None => {
                 info!("full node: discovering chain head from Reth");
-                self.head = self
+                let head = self
                     .ops
                     .current_head()
                     .await
                     .context("discovering chain head")?;
-                self.head_height = self
+                let head_height = self
                     .ops
                     .block_number()
                     .await
                     .context("querying head height from Reth")?;
-                self.safe = self.head;
-                self.finalized = self.head;
-                self.synced_height = self.head_height;
-                info!(head = ?self.head, "full node: starting sync");
+                self.integrity = IntegrityGate::new(head, head_height);
+                self.safe = head;
+                self.finalized = head;
+                self.synced_height = head_height;
+                info!(head = ?head, "full node: starting sync");
             }
         }
 
@@ -590,26 +659,8 @@ impl FullNode {
         let payload: ExecutionPayloadV3 =
             serde_json::from_slice(&block.data).context("decoding execution payload")?;
 
-        if let Some(rejection) = bind_payload_to_header(&block.header, &payload) {
+        if let Some(rejection) = self.integrity.precheck(&block.header, &payload) {
             return Ok(self.reject(rejection, block.header.height));
-        }
-        if block.header.height > self.head_height
-            && (block.header.height != self.head_height + 1
-                || block.header.parent_hash != self.head.0)
-        {
-            // Append path: the header must chain onto this node's verified
-            // head, so a wrong parent or a skipped height (a gap between the
-            // head and the announced block) rejects instead of desyncing the
-            // optimistic chain. Heights at or below the head are the
-            // equivocation re-apply path, adjudicated by the execution
-            // verdict and apply_and_finalize's canonical check.
-            return Ok(self.reject(
-                BlockRejection::ParentMismatch {
-                    expected: self.head,
-                    actual: B256::from(block.header.parent_hash),
-                },
-                block.header.height,
-            ));
         }
 
         let status = self
@@ -617,17 +668,17 @@ impl FullNode {
             .new_payload(&payload)
             .await
             .context("submitting block to Reth via engine_newPayloadV4")?;
-        if let Some(rejection) = execution_verdict(&status, &payload) {
+        if let ApplyOutcome::Rejected(rejection) =
+            self.integrity.admit(&block.header, &payload, &status)
+        {
             return Ok(self.reject(rejection, block.header.height));
         }
 
         let block_hash = payload.payload_inner.payload_inner.block_hash;
-        self.head = block_hash;
-        self.head_height = block.header.height;
         self.metrics.block_height.set(block.header.height as i64);
 
         let fc_state = ForkchoiceState {
-            head_block_hash: self.head,
+            head_block_hash: block_hash,
             safe_block_hash: self.safe,
             finalized_block_hash: self.finalized,
         };
@@ -665,13 +716,14 @@ impl FullNode {
         let payload: ExecutionPayloadV3 =
             serde_json::from_slice(&block.data).context("decoding execution payload")?;
         let block_hash = payload.payload_inner.payload_inner.block_hash;
+        let (head, _) = self.integrity.position();
 
         self.safe = block_hash;
         self.finalized = block_hash;
         self.synced_height = block.header.height;
 
         let fc_state = ForkchoiceState {
-            head_block_hash: self.head,
+            head_block_hash: head,
             safe_block_hash: self.safe,
             finalized_block_hash: self.finalized,
         };
@@ -681,7 +733,7 @@ impl FullNode {
             .context("advancing finalized via engine_forkchoiceUpdatedV3")?;
 
         if let Err(e) = self.state_store.save(&crate::store::ChainState {
-            head: format!("{:#x}", self.head),
+            head: format!("{:#x}", head),
             safe: format!("{:#x}", self.safe),
             finalized: format!("{:#x}", self.finalized),
             height: self.synced_height,
@@ -710,7 +762,7 @@ impl FullNode {
         let block_hash = payload.payload_inner.payload_inner.block_hash;
         let height = block.header.height;
 
-        let already_applied = if self.head_height >= height {
+        let already_applied = if self.integrity.position().1 >= height {
             // A p2p block at/above this height was applied; check that Reth's
             // block here matches the canonical DA block.
             self.ops
@@ -2123,8 +2175,7 @@ mod block_gate_tests {
             rpc_url: String::new(),
             poll_interval: Duration::from_millis(100),
             synced_height: head_height,
-            head,
-            head_height,
+            integrity: IntegrityGate::new(head, head_height),
             safe: head,
             finalized: head,
             persisted_forkchoice: None,
@@ -2155,8 +2206,8 @@ mod block_gate_tests {
         let block = chained_block(5, HEAD_HASH, NEXT_HASH);
         node.apply_block(&block).await.expect("apply");
 
-        assert_eq!(node.head, NEXT_HASH);
-        assert_eq!(node.head_height, 5);
+        assert_eq!(node.integrity.position().0, NEXT_HASH);
+        assert_eq!(node.integrity.position().1, 5);
         assert_eq!(metrics.block_height.get(), 5);
     }
 
@@ -2178,8 +2229,8 @@ mod block_gate_tests {
             outcome,
             ApplyOutcome::Rejected(BlockRejection::Invalid { .. })
         ));
-        assert_eq!(node.head, HEAD_HASH);
-        assert_eq!(node.head_height, 4);
+        assert_eq!(node.integrity.position().0, HEAD_HASH);
+        assert_eq!(node.integrity.position().1, 4);
         assert_eq!(metrics.block_gate_rejections_total.get(), 1);
     }
 
@@ -2193,7 +2244,7 @@ mod block_gate_tests {
         let outcome = node.apply_block(&block).await.expect("rpc ok");
 
         assert_eq!(outcome, ApplyOutcome::Rejected(BlockRejection::Syncing));
-        assert_eq!(node.head, HEAD_HASH);
+        assert_eq!(node.integrity.position().0, HEAD_HASH);
     }
 
     #[tokio::test]
@@ -2293,7 +2344,7 @@ mod block_gate_tests {
                 "expected HeaderBinding rejection for parent={parent:?} height={height} ts={timestamp}"
             );
             assert!(calls.lock().unwrap().is_empty());
-            assert_eq!(node.head, HEAD_HASH);
+            assert_eq!(node.integrity.position().0, HEAD_HASH);
         }
         assert_eq!(metrics.block_gate_rejections_total.get(), 3);
     }
@@ -2324,7 +2375,7 @@ mod block_gate_tests {
         let block = chained_block(5, HEAD_HASH, NEXT_HASH);
         node.apply_and_finalize(&block).await.expect("re-apply");
 
-        assert_eq!(node.head, NEXT_HASH);
+        assert_eq!(node.integrity.position().0, NEXT_HASH);
         assert_eq!(node.finalized, NEXT_HASH);
         assert_eq!(node.synced_height, 5);
     }
@@ -2372,7 +2423,7 @@ mod block_gate_tests {
             .await
             .expect("poll carries on");
 
-        assert_eq!(node.head, HEAD_HASH);
+        assert_eq!(node.integrity.position().0, HEAD_HASH);
         assert_eq!(metrics.block_gate_rejections_total.get(), 1);
     }
 
@@ -2395,5 +2446,137 @@ mod block_gate_tests {
 
         assert!(node.block_gate.latched());
         assert_eq!(metrics.block_gate_status.get(), 2);
+    }
+
+    // --- IntegrityGate seam: the per-block decision core ---
+
+    fn header_at(height: u64, parent: B256, timestamp: u64) -> Header {
+        Header {
+            height,
+            parent_hash: parent.into(),
+            state_root: [0x44; 32],
+            timestamp,
+        }
+    }
+
+    #[test]
+    fn the_seam_starts_at_its_construction_position() {
+        let gate = IntegrityGate::new(HEAD_HASH, 4);
+        assert_eq!(gate.position(), (HEAD_HASH, 4));
+    }
+
+    #[test]
+    fn precheck_rejects_each_header_field_independently() {
+        let gate = IntegrityGate::new(HEAD_HASH, 4);
+        let payload = payload_fixture(5, HEAD_HASH, B256::new([0x44; 32]), BLOCK_HASH, 10);
+
+        let wrong_parent = payload_fixture(5, NEXT_HASH, B256::new([0x44; 32]), BLOCK_HASH, 10);
+        assert!(matches!(
+            gate.precheck(&header_at(5, HEAD_HASH, 10), &wrong_parent),
+            Some(BlockRejection::HeaderBinding { .. })
+        ));
+        assert!(gate
+            .precheck(&header_at(6, HEAD_HASH, 10), &payload)
+            .is_some());
+        assert!(gate
+            .precheck(&header_at(5, HEAD_HASH, 11), &payload)
+            .is_some());
+        assert_eq!(gate.precheck(&header_at(5, HEAD_HASH, 10), &payload), None);
+    }
+
+    #[test]
+    fn precheck_requires_append_blocks_to_chain_on_head() {
+        let gate = IntegrityGate::new(HEAD_HASH, 4);
+        let payload = payload_fixture(5, HEAD_HASH, B256::new([0x44; 32]), BLOCK_HASH, 10);
+
+        let wrong_parent = payload_fixture(5, NEXT_HASH, B256::new([0x44; 32]), BLOCK_HASH, 10);
+        assert_eq!(
+            gate.precheck(&header_at(5, NEXT_HASH, 10), &wrong_parent),
+            Some(BlockRejection::ParentMismatch {
+                expected: HEAD_HASH,
+                actual: NEXT_HASH,
+            })
+        );
+        assert_eq!(
+            gate.precheck(
+                &header_at(6, HEAD_HASH, 12),
+                &payload_fixture(6, HEAD_HASH, B256::new([0x44; 32]), BLOCK_HASH, 12)
+            ),
+            Some(BlockRejection::ParentMismatch {
+                expected: HEAD_HASH,
+                actual: HEAD_HASH,
+            })
+        );
+        assert_eq!(gate.precheck(&header_at(5, HEAD_HASH, 10), &payload), None);
+    }
+
+    #[test]
+    fn precheck_leaves_at_or_below_head_to_the_verdict() {
+        let gate = IntegrityGate::new(HEAD_HASH, 4);
+        // A bogus parent at the head's own height is the equivocation
+        // re-apply path: the chain rule must not fire, the verdict decides.
+        let payload = payload_fixture(4, NEXT_HASH, B256::new([0x44; 32]), BLOCK_HASH, 8);
+        assert_eq!(gate.precheck(&header_at(4, NEXT_HASH, 8), &payload), None);
+        let below = payload_fixture(2, NEXT_HASH, B256::new([0x44; 32]), BLOCK_HASH, 4);
+        assert_eq!(gate.precheck(&header_at(2, NEXT_HASH, 4), &below), None);
+    }
+
+    #[test]
+    fn admit_advances_the_head_only_on_a_bound_verdict() {
+        let mut gate = IntegrityGate::new(HEAD_HASH, 4);
+        let payload = payload_fixture(5, HEAD_HASH, B256::new([0x44; 32]), BLOCK_HASH, 10);
+        let header = header_at(5, HEAD_HASH, 10);
+
+        let good = PayloadStatus {
+            status: PayloadStatusEnum::Valid,
+            latest_valid_hash: Some(BLOCK_HASH),
+        };
+        assert_eq!(gate.admit(&header, &payload, &good), ApplyOutcome::Applied);
+        assert_eq!(gate.position(), (BLOCK_HASH, 5));
+
+        // Every non-passing verdict leaves the cursor where it was.
+        let mismatched = PayloadStatus {
+            status: PayloadStatusEnum::Valid,
+            latest_valid_hash: Some(HEAD_HASH),
+        };
+        assert_eq!(
+            gate.admit(&header, &payload, &mismatched),
+            ApplyOutcome::Rejected(BlockRejection::ValidatedHashMismatch {
+                validated: HEAD_HASH,
+                claimed: BLOCK_HASH,
+            })
+        );
+        let unbound = PayloadStatus {
+            status: PayloadStatusEnum::Valid,
+            latest_valid_hash: None,
+        };
+        assert_eq!(
+            gate.admit(&header, &payload, &unbound),
+            ApplyOutcome::Rejected(BlockRejection::ValidatedHashMismatch {
+                validated: B256::ZERO,
+                claimed: BLOCK_HASH,
+            })
+        );
+        let syncing = PayloadStatus {
+            status: PayloadStatusEnum::Syncing,
+            latest_valid_hash: None,
+        };
+        assert_eq!(
+            gate.admit(&header, &payload, &syncing),
+            ApplyOutcome::Rejected(BlockRejection::Syncing)
+        );
+        let invalid = PayloadStatus {
+            status: PayloadStatusEnum::Invalid {
+                validation_error: "programmed".to_string(),
+            },
+            latest_valid_hash: None,
+        };
+        assert_eq!(
+            gate.admit(&header, &payload, &invalid),
+            ApplyOutcome::Rejected(BlockRejection::Invalid {
+                detail: "programmed".to_string(),
+            })
+        );
+        assert_eq!(gate.position(), (BLOCK_HASH, 5));
     }
 }

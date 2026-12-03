@@ -14,6 +14,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 alloy-primitives = "1"
+alloy-rpc-types-engine = "2"
 anyhow = "1"
 prometheus-client = "0.26"
 k256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
@@ -69,6 +70,13 @@ bench = false
 [[bin]]
 name = "carrier_inclusion"
 path = "fuzz_targets/carrier_inclusion.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "block_integrity_gate"
+path = "fuzz_targets/block_integrity_gate.rs"
 test = false
 doc = false
 bench = false

@@ -115,6 +115,23 @@ blob id, so re-fetching returns the same bytes and nothing self-heals.
 `podseq_block_gate_rejections_total` counts rejections and
 `podseq_block_gate_status` reports the latch.
 
+### Fuzzing the gate
+
+`block_integrity_gate` (in `fuzz/`, libFuzzer + ASan) drives the decision
+core — the binding half, the chain rule, the verdict half, and the head
+cursor — through the public `IntegrityGate` seam, against an independent
+model of the three rules above. Inputs script up to eight events — header,
+payload, and engine verdict per event, with heights biased around the
+current head so the chain classes (exact child, skipped height, at-head
+re-apply, below head) dominate the input space. The oracle recomputes the
+expected outcome with its own comparisons and checks the head cursor after
+every event: a rejection must leave the head where it was, an applied block
+must advance it to exactly the payload's claimed hash at the header's
+height. A differential failure means implementation or this page drifted: a
+binding field ignored, a gap accepted onto the optimistic chain, a VALID
+verdict trusted without the validated-hash binding, or the head moving on a
+rejection.
+
 ## Access control
 
 Only the sequencer can call `settle`. This is enforced by the `SettlerCap`, an owned
