@@ -48,10 +48,18 @@ coins` — a third-party wallet we cannot refill. Our daemon pays for its own
 stores from a wallet the test funds automatically at bring-up:
 
 - a fresh wallet key per run (`walrus/sui_config/sui.keystore` in the workdir,
-  the standard `FileBasedKeystore` format behind `SUI_CONFIG_DIR`);
+  the standard `FileBasedKeystore` format behind `SUI_CONFIG_DIR`) plus the
+  Sui wallet config `walrus/sui_config/client.yaml` naming the container
+  keystore path and activating the wallet address — the daemon's Sui
+  `WalletContext` refuses to start from a bare keystore ("could not find a
+  valid wallet config file", the 2026-12-03 bring-up failure);
 - SUI topped to the funding targets through the release-profile
   `faucet-refill` helper (one PoW payout per round, so the grind outruns the
-  checkpoint freshness window);
+  checkpoint freshness window); after a payout the refill waits for it to
+  land in the balance (checkpoint latency and the load-balanced RPC pool
+  make a single immediate re-read race the payout), and the helper's
+  per-round output is captured to `faucet-refill-output.txt` in the evidence
+  dir on success and failure;
 - WAL converted from that SUI by our own exchange-swap PTB
   (`e2e/walrus.rs::append_exchange_swap`): `SplitCoins(Gas)` materializes a
   SUI coin from the address balance, `wal_exchange::exchange_all_for_wal`
@@ -136,7 +144,11 @@ next to this crate (override the directory with `PODSEQ_E2E_LOG_DIR`). On any
 startup failure the compose logs join them as `compose-logs.txt`. Both stack
 images are pulled explicitly before `compose up` (the `image-pull` phase), so a
 registry failure names itself; a failed `compose up` writes its full stdout and
-stderr plus `docker compose ps -a` to `compose-up-output.txt`. The CI job
+stderr plus `docker compose ps -a` to `compose-up-output.txt`. The Walrus
+funding phase writes the refill helper's captured per-round output to
+`faucet-refill-output.txt` on success and failure, so a slow or failed funding
+window names its rounds instead of running silent (a 39-minute silent window
+was the 2026-12-03 funding failure's only symptom). The CI job
 uploads the directory as the `e2e-fullstack-evidence` artifact on every run, so
 a red or timed-out job is diagnosable from the artifact even when the job log
 is not readable.

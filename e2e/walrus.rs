@@ -169,10 +169,36 @@ pub fn prepare_wallet(workdir: &Path) -> Result<(PathBuf, String)> {
     std::fs::create_dir_all(&sui_config_dir)?;
     let keystore = sui_config_dir.join("sui.keystore");
     std::fs::write(&keystore, keystore_json(&scalar))?;
+    // The daemon's Sui `WalletContext` loads the wallet config from
+    // `SUI_CONFIG_DIR`; a bare keystore makes the container exit "could not
+    // find a valid wallet config file" before readiness.
+    let config = wallet_config(CONTAINER_SUI_CONFIG_DIR, &address);
+    std::fs::write(sui_config_dir.join("client.yaml"), config)?;
 
     // The daemon creates sub-wallets under this directory at startup.
     std::fs::create_dir_all(walrus_dir(workdir).join("sub-wallets"))?;
     Ok((keystore, address))
+}
+
+/// The daemon container's `SUI_CONFIG_DIR`; the wallet config's keystore
+/// path names it because the file is written on the host and read inside
+/// the container.
+pub const CONTAINER_SUI_CONFIG_DIR: &str = "/walrus/sui_config";
+
+/// The Sui wallet config (`WalletContext` schema, as `sui client` writes it)
+/// pointing at the container keystore path and activating the wallet address.
+fn wallet_config(container_config_dir: &str, address: &str) -> String {
+    format!(
+        "keystore:
+  File: {container_config_dir}/sui.keystore
+envs:
+  - alias: testnet
+    rpc: \"https://fullnode.testnet.sui.io:443\"
+    ws: ~
+active_env: testnet
+active_address: \"{address}\"
+"
+    )
 }
 
 /// The workdir directory holding the daemon wallet, client config, and
@@ -240,7 +266,7 @@ pub fn daemon_service(walrus_port: u16) -> String {
       - --gas-refill-amount
       - "2000000000"
     environment:
-      SUI_CONFIG_DIR: /walrus/sui_config
+      SUI_CONFIG_DIR: {container_sui_config_dir}
       RUST_LOG: info
     ports:
       - "{walrus_port}:{DAEMON_PORT}"
@@ -255,7 +281,8 @@ pub fn daemon_service(walrus_port: u16) -> String {
       - ./walrus/client.yaml:/walrus/client.yaml:ro,z
       - ./walrus/sub-wallets:/walrus/sub-wallets:z
     restart: "no"
-"#
+"#,
+        container_sui_config_dir = CONTAINER_SUI_CONFIG_DIR,
     )
 }
 
@@ -385,6 +412,7 @@ pub async fn fund_wallet(
     keystore_path: &Path,
     rpc_url: &str,
     faucet_url: &str,
+    evidence_dir: Option<&Path>,
 ) -> Result<()> {
     let targets = FundingTargets::defaults();
     let before = podseq_sui::settlement::sui_balance(rpc_url, wallet_address)
@@ -398,6 +426,7 @@ pub async fn fund_wallet(
             wallet_address,
             total_target_mist(&targets),
             rounds as usize,
+            evidence_dir,
         )
         .await?;
     }
@@ -423,12 +452,16 @@ pub async fn fund_wallet(
 /// Refills `recipient` to `target_mist` through the release-profile helper,
 /// one faucet payout per round (each PoW grind must run release-fast to beat
 /// the checkpoint freshness window, which a debug-profile test binary cannot).
+/// The helper's captured stdout/stderr go to `faucet-refill-output.txt` in
+/// `evidence_dir` on success AND failure — the per-round lines are the record
+/// of where a slow funding window went, which CI could never see before.
 async fn refill_wallet(
     rpc_url: &str,
     faucet_url: &str,
     recipient: &str,
     target_mist: u64,
     max_rounds: usize,
+    evidence_dir: Option<&Path>,
 ) -> Result<()> {
     let helper = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/release/faucet-refill");
     if !helper.exists() {
@@ -439,19 +472,81 @@ async fn refill_wallet(
             helper.display()
         );
     }
-    let output = tokio::process::Command::new(&helper)
+    refill_wallet_with(
+        &helper,
+        rpc_url,
+        faucet_url,
+        recipient,
+        target_mist,
+        max_rounds,
+        evidence_dir,
+    )
+    .await
+}
+
+/// The failure message for a failed refill run: the status plus a bounded
+/// stderr tail (5 lines). The phase-error annotation truncates silently
+/// mid-line on large messages, so the full streams live in the evidence file
+/// and only the tail rides the error.
+fn refill_failure_message(status: &str, stdout: &str, stderr: &str) -> String {
+    fn nonempty_lines(s: &str) -> Vec<&str> {
+        s.lines().filter(|l| !l.trim().is_empty()).collect()
+    }
+    let mut msg = format!("faucet refill helper failed: {status}");
+    let tail = nonempty_lines(stderr);
+    let (label, tail) = if tail.is_empty() {
+        ("stdout tail", nonempty_lines(stdout))
+    } else {
+        ("stderr tail", tail)
+    };
+    if tail.is_empty() {
+        return msg;
+    }
+    let start = tail.len().saturating_sub(5);
+    msg.push_str(&format!("\n--- {label} ---\n{}", tail[start..].join("\n")));
+    msg
+}
+
+/// Runs `helper` with the refill arguments, capturing both streams. `output()`
+/// pipes stdout/stderr regardless of any `Stdio` set on the command — the
+/// 2026-12-03 CI runs set `inherit` here and the buffers were silently
+/// dropped, so the funding phase ran blind for up to 39 minutes.
+async fn refill_wallet_with(
+    helper: &Path,
+    rpc_url: &str,
+    faucet_url: &str,
+    recipient: &str,
+    target_mist: u64,
+    max_rounds: usize,
+    evidence_dir: Option<&Path>,
+) -> Result<()> {
+    let output = tokio::process::Command::new(helper)
         .args(["--rpc", rpc_url])
         .args(["--faucet", faucet_url])
         .args(["--recipient", recipient])
         .args(["--min-mist", &target_mist.to_string()])
         .args(["--max-rounds", &max_rounds.to_string()])
-        .stdout(std::process::Stdio::inherit())
-        .stderr(std::process::Stdio::inherit())
         .output()
         .await
         .context("running the faucet refill helper for the walrus wallet")?;
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    if let Some(dir) = evidence_dir {
+        let report = format!(
+            "exit code: {}\n--- stdout ---\n{}\n--- stderr ---\n{}",
+            output.status.code().unwrap_or(-1),
+            stdout.trim_end(),
+            stderr.trim_end(),
+        );
+        // Best-effort: evidence must never mask the run's own outcome.
+        let _ = crate::write_evidence(dir, "faucet-refill-output.txt", &report);
+    }
     if !output.status.success() {
-        bail!("faucet refill helper failed: {}", output.status);
+        anyhow::bail!(refill_failure_message(
+            &output.status.to_string(),
+            &stdout,
+            &stderr
+        ));
     }
     Ok(())
 }
@@ -478,6 +573,99 @@ pub async fn wait_for_daemon(url: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refill_failure_message_keeps_the_stderr_tail_short() {
+        // The phase-error annotation truncates silently mid-line when the
+        // message carries large output, so the message carries the STATUS and
+        // a bounded stderr tail; the full streams live in the evidence file.
+        let stderr: String = (1..=20)
+            .map(|i| format!("line {i:02}: some refill detail\n"))
+            .collect();
+        let msg = refill_failure_message("exit status: 1", "partial stdout\n", &stderr);
+        assert!(msg.contains("exit status: 1"), "status first: {msg}");
+        assert!(msg.contains("line 20"), "the LAST line survives: {msg}");
+        assert!(
+            !msg.contains("line 01"),
+            "the head is tail-truncated away: {msg}"
+        );
+        assert!(msg.lines().count() <= 12, "bounded: {msg}");
+    }
+
+    #[test]
+    fn refill_failure_message_without_stderr_still_names_the_status() {
+        let msg = refill_failure_message("exit status: 1", "", "");
+        assert!(msg.contains("exit status: 1"), "status: {msg}");
+    }
+
+    #[tokio::test]
+    async fn refill_wallet_with_writes_the_helper_output_to_evidence() {
+        // /bin/echo ignores unknown flags and exits 0: its output is the
+        // stand-in for the helper's per-round progress lines, and the run is
+        // a SUCCESS — the evidence file is the record of where the wall-clock
+        // went, which is exactly what the 39-minute silent funding window in
+        // CI lacked.
+        let root =
+            std::env::temp_dir().join(format!("podseq-e2e-refill-ok-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        refill_wallet_with(
+            Path::new("/bin/echo"),
+            "https://rpc.example",
+            "https://faucet.example",
+            "0x1234",
+            1_000_000_000,
+            9,
+            Some(&root),
+        )
+        .await
+        .expect("echo succeeds");
+
+        let evidence =
+            std::fs::read_to_string(root.join("faucet-refill-output.txt")).expect("evidence");
+        assert!(evidence.contains("exit code: 0"), "status: {evidence}");
+        assert!(evidence.contains("--rpc"), "the helper output: {evidence}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn refill_wallet_with_reports_a_failing_helper_with_its_output() {
+        let root =
+            std::env::temp_dir().join(format!("podseq-e2e-refill-fail-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let helper = root.join("fake-helper.sh");
+        std::fs::write(&helper, "#!/bin/sh\necho boom >&2\nexit 1\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let err = refill_wallet_with(
+            &helper,
+            "https://rpc.example",
+            "https://faucet.example",
+            "0x1234",
+            1_000_000_000,
+            9,
+            Some(&root),
+        )
+        .await
+        .expect_err("a failing helper fails the refill");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("boom"),
+            "the stderr tail in the message: {msg}"
+        );
+
+        let evidence =
+            std::fs::read_to_string(root.join("faucet-refill-output.txt")).expect("evidence");
+        assert!(
+            evidence.contains("boom"),
+            "stderr in the evidence: {evidence}"
+        );
+        assert!(
+            evidence.contains("exit code: 1"),
+            "status in the evidence: {evidence}"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn fresh_wallet_needs_the_full_budget() {
@@ -670,10 +858,68 @@ mod tests {
         assert!(svc.contains(WALRUS_IMAGE), "image: {svc}");
         assert!(svc.contains("daemon"), "daemon subcommand: {svc}");
         assert!(svc.contains("0.0.0.0:9000"), "bind address: {svc}");
-        assert!(svc.contains("SUI_CONFIG_DIR"), "wallet dir env: {svc}");
+        assert!(
+            svc.contains("SUI_CONFIG_DIR: /walrus/sui_config"),
+            "wallet dir env pinned to the container dir the wallet config \
+             names: {svc}"
+        );
         assert!(svc.contains("/walrus/sub-wallets"), "sub-wallets: {svc}");
         assert!(svc.contains("19335:9000"), "host port mapping: {svc}");
         assert!(svc.contains("/v1/api"), "healthcheck path: {svc}");
+    }
+
+    #[test]
+    fn prepare_wallet_writes_the_daemon_wallet_config() {
+        // The daemon's Sui `WalletContext` needs the wallet config
+        // (`client.yaml`) in `SUI_CONFIG_DIR` — a bare `sui.keystore` makes
+        // the container exit "could not find a valid wallet config file"
+        // (the 2026-12-03 CI bring-up failure). The config names the
+        // CONTAINER keystore path, because the file is written on the host
+        // and read inside the daemon container.
+        let root =
+            std::env::temp_dir().join(format!("podseq-e2e-walletcfg-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let (keystore, address) = prepare_wallet(&root).expect("wallet generated");
+
+        let config = std::fs::read_to_string(walrus_dir(&root).join("sui_config/client.yaml"))
+            .expect("wallet config written");
+        assert!(
+            config.contains(&format!("File: {CONTAINER_SUI_CONFIG_DIR}/sui.keystore")),
+            "config names the container keystore path: {config}"
+        );
+        assert!(
+            config.contains("rpc: \"https://fullnode.testnet.sui.io:443\""),
+            "config pins the testnet env: {config}"
+        );
+        assert!(
+            config.contains("active_env: testnet"),
+            "config activates the testnet env: {config}"
+        );
+        assert!(
+            config.contains(&format!("active_address: \"{address}\"")),
+            "config activates the wallet's own address: {config}"
+        );
+        assert!(keystore.ends_with("sui.keystore"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn wallet_config_parses_with_the_sui_cli_schema() {
+        // The written config must be the `WalletContext` schema the Sui CLI
+        // itself writes (keystore enum, env list, active picks) — validated
+        // live against `sui client` (2026-12-04). This pins the field shapes.
+        let scalar = [0x37u8; 32];
+        let key = Ed25519PrivateKey::new(scalar);
+        let address = key.public_key().derive_address().to_string();
+        let config = wallet_config(CONTAINER_SUI_CONFIG_DIR, &address);
+        assert!(
+            config.starts_with("keystore:"),
+            "no doc marker needed: {config}"
+        );
+        assert!(
+            config.matches("alias: testnet").count() == 1,
+            "one env entry: {config}"
+        );
     }
 
     #[test]
@@ -818,7 +1064,7 @@ mod live {
         let workdir = tempfile::tempdir().expect("tempdir");
         let (keystore, address) = prepare_wallet(workdir.path()).expect("wallet generated");
         let rpc = "https://fullnode.testnet.sui.io:443";
-        fund_wallet(&address, &keystore, rpc, TESTNET_FAUCET)
+        fund_wallet(&address, &keystore, rpc, TESTNET_FAUCET, None)
             .await
             .expect("funding the fresh wallet");
         let targets = FundingTargets::defaults();

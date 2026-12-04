@@ -299,6 +299,41 @@ pub async fn fetch_challenge(
     Ok(ch)
 }
 
+/// Waits for a faucet payout to land: the POST returns before the transfer
+/// necessarily shows up in a balance read (checkpoint latency; the public
+/// RPC is a load-balanced pool where a read can land on a node that has not
+/// seen the payout yet), so a single immediate re-read races the payout and
+/// fails the refill on a stale read. Polls until `min_mist` is reached or
+/// the timeout expires; the error names both numbers.
+pub(crate) async fn wait_for_landing<F, Fut>(
+    mut read: F,
+    min_mist: u64,
+    interval: std::time::Duration,
+    timeout: std::time::Duration,
+) -> Result<u64>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<u64>>,
+{
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        let balance = read().await?;
+        if balance >= min_mist {
+            return Ok(balance);
+        }
+        if std::time::Instant::now() >= deadline {
+            anyhow::bail!("payout did not land: balance {balance} still under {min_mist} MIST");
+        }
+        tokio::time::sleep(interval).await;
+    }
+}
+
+/// Poll cadence and ceiling for the payout-landing wait. Testnet checkpoints
+/// land in seconds; two minutes covers a slow one without turning a drained
+/// faucet into a hung refill.
+const LANDING_POLL: std::time::Duration = std::time::Duration::from_secs(5);
+const LANDING_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// Tops the address balance up past `min_mist` from the faucet, verifying the
 /// balance actually moved. Returns the final balance.
 pub async fn ensure_balance(
@@ -337,7 +372,9 @@ pub async fn ensure_balance(
             return Err(anyhow!("faucet refill failed: {code}"));
         }
     }
-    let final_balance = balance().await?;
+    // Paid AND already-used both mean a payout may be in flight; wait for it
+    // instead of racing one stale read.
+    let final_balance = wait_for_landing(balance, min_mist, LANDING_POLL, LANDING_TIMEOUT).await?;
     if final_balance < min_mist {
         return Err(anyhow!(
             "faucet refill ran but the balance is still {final_balance} < {min_mist} MIST"
@@ -395,6 +432,49 @@ mod tests {
 
     fn vectors() -> Vectors {
         serde_json::from_str(VECTORS).expect("conformance vectors parse")
+    }
+
+    /// The faucet POST returns before the payout necessarily shows up in a
+    /// balance read (checkpoint latency; the public RPC is a load-balanced
+    /// pool where a read can land on a node that has not seen the payout
+    /// yet). The wait is what keeps one slow-to-land payout from failing the
+    /// whole refill — the failure mode the 2026-12-03 scheduled CI run died
+    /// with (helper exit 1 mid-rounds, output dropped).
+    #[tokio::test]
+    async fn landing_wait_polls_until_the_payout_lands() {
+        let reads = std::cell::RefCell::new(vec![500_000_000_u64, 999_999_999, 1_000_000_000]);
+        let count = std::cell::RefCell::new(0);
+        let read = || {
+            *count.borrow_mut() += 1;
+            let next = reads.borrow_mut().remove(0);
+            async move { Ok(next) }
+        };
+        let balance = wait_for_landing(
+            read,
+            1_000_000_000,
+            std::time::Duration::from_millis(10),
+            std::time::Duration::from_secs(30),
+        )
+        .await
+        .expect("payout lands on the third read");
+        assert_eq!(balance, 1_000_000_000);
+        assert_eq!(count.into_inner(), 3, "polled until the balance moved");
+    }
+
+    #[tokio::test]
+    async fn landing_wait_times_out_naming_the_target() {
+        let read = || async { Ok::<u64, anyhow::Error>(400_000_000) };
+        let err = wait_for_landing(
+            read,
+            1_000_000_000,
+            std::time::Duration::from_millis(10),
+            std::time::Duration::from_millis(60),
+        )
+        .await
+        .expect_err("an unlanded payout times out");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("400000000"), "names the balance: {msg}");
+        assert!(msg.contains("1000000000"), "names the target: {msg}");
     }
 
     /// Spec section 8 conformance: preimage join, normalization, Argon2d

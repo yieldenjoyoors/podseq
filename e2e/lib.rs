@@ -505,6 +505,7 @@ volumes:
             &walrus_keystore,
             "https://fullnode.testnet.sui.io:443",
             faucet::TESTNET_FAUCET,
+            Some(&resolve_log_dir(&project)),
         )
         .await;
         phases.push(timer.finish());
