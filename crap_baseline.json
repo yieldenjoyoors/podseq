@@ -2397,14 +2397,14 @@
     {
       "file": "./crates/node/src/inbox.rs",
       "function": "observe_block_inclusions",
-      "line": 1228,
+      "line": 1234,
       "cyclomatic": 4.0,
       "coverage": 0.0,
       "crap": 20.0,
       "uncovered": [
         {
-          "start": 1228,
-          "end": 1241
+          "start": 1234,
+          "end": 1247
         }
       ]
     },
@@ -2489,7 +2489,7 @@
     {
       "file": "./crates/node/src/inbox.rs",
       "function": "settle_outcome",
-      "line": 1148,
+      "line": 1149,
       "cyclomatic": 7.0,
       "coverage": 100.0,
       "crap": 7.0
@@ -2497,22 +2497,22 @@
     {
       "file": "./crates/node/src/inbox.rs",
       "function": "settle_retry_loop",
-      "line": 1168,
+      "line": 1171,
       "cyclomatic": 11.0,
-      "coverage": 92.3076923076923,
-      "crap": 11.055075102412381,
+      "coverage": 92.85714285714286,
+      "crap": 11.044096209912537,
       "uncovered": [
         {
-          "start": 1199,
-          "end": 1199
+          "start": 1205,
+          "end": 1205
         },
         {
-          "start": 1210,
-          "end": 1210
+          "start": 1216,
+          "end": 1216
         },
         {
-          "start": 1218,
-          "end": 1218
+          "start": 1224,
+          "end": 1224
         }
       ]
     },
@@ -2526,7 +2526,7 @@
       "uncovered": [
         {
           "start": 1089,
-          "end": 1127
+          "end": 1128
         }
       ]
     },
@@ -8253,7 +8253,7 @@
     {
       "file": "./fuzz/fuzz_targets/carrier_inclusion.rs",
       "function": "counter_value",
-      "line": 634,
+      "line": 636,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -8325,7 +8325,7 @@
     {
       "file": "./fuzz/fuzz_targets/deadline_confirmation.rs",
       "function": "Script::advance",
-      "line": 164,
+      "line": 168,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -8333,7 +8333,7 @@
     {
       "file": "./fuzz/fuzz_targets/deadline_confirmation.rs",
       "function": "ScriptedTransport::field_contents",
-      "line": 193,
+      "line": 197,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -8341,7 +8341,7 @@
     {
       "file": "./fuzz/fuzz_targets/deadline_confirmation.rs",
       "function": "ScriptedTransport::object_contents",
-      "line": 179,
+      "line": 183,
       "cyclomatic": 2.0,
       "coverage": null,
       "crap": 6.0
@@ -8349,7 +8349,7 @@
     {
       "file": "./fuzz/fuzz_targets/deadline_confirmation.rs",
       "function": "block_on",
-      "line": 251,
+      "line": 260,
       "cyclomatic": 4.0,
       "coverage": null,
       "crap": 20.0
@@ -8373,7 +8373,7 @@
     {
       "file": "./fuzz/fuzz_targets/deadline_confirmation.rs",
       "function": "model_status",
-      "line": 213,
+      "line": 217,
       "cyclomatic": 5.0,
       "coverage": null,
       "crap": 30.0
@@ -8421,18 +8421,58 @@
     {
       "file": "./fuzz/fuzz_targets/rotation_state_machine.rs",
       "function": "pick",
-      "line": 18,
+      "line": 19,
       "cyclomatic": 7.0,
       "coverage": null,
       "crap": 56.0
+    },
+    {
+      "file": "./fuzz/fuzz_targets/settle_routing.rs",
+      "function": "Attempt::into_result",
+      "line": 75,
+      "cyclomatic": 7.0,
+      "coverage": null,
+      "crap": 56.0
+    },
+    {
+      "file": "./fuzz/fuzz_targets/settle_routing.rs",
+      "function": "block_on",
+      "line": 174,
+      "cyclomatic": 4.0,
+      "coverage": null,
+      "crap": 20.0
+    },
+    {
+      "file": "./fuzz/fuzz_targets/settle_routing.rs",
+      "function": "decode_attempt",
+      "line": 52,
+      "cyclomatic": 12.0,
+      "coverage": null,
+      "crap": 156.0
+    },
+    {
+      "file": "./fuzz/fuzz_targets/settle_routing.rs",
+      "function": "model_run",
+      "line": 122,
+      "cyclomatic": 9.0,
+      "coverage": null,
+      "crap": 90.0
+    },
+    {
+      "file": "./fuzz/fuzz_targets/settle_routing.rs",
+      "function": "oracle_route",
+      "line": 107,
+      "cyclomatic": 5.0,
+      "coverage": null,
+      "crap": 30.0
     }
   ],
   "diagnostics": {
-    "analyzed_files": 59,
+    "analyzed_files": 60,
     "lcov_files": 41,
     "matched_files": 40,
     "source_only": {
-      "count": 19,
+      "count": 20,
       "examples": [
         "./crates/p2p/tests/net.rs",
         "./crates/sui/examples/exit_gas_bench.rs",

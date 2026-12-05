@@ -16,7 +16,7 @@
 
 use libfuzzer_sys::fuzz_target;
 use podseq_sui::deadline::{DeadlineError, DeadlineMonitor, DeadlineStatus, SUI_CLOCK_ID};
-use podseq_sui::inbox::{InboxError, InboxFuture, InboxTransport, InboxStatus, PendingTx};
+use podseq_sui::inbox::{InboxError, InboxFuture, InboxStatus, InboxTransport, PendingTx};
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
@@ -129,7 +129,11 @@ fn u64_at(data: &[u8], off: usize) -> u64 {
 fn state_at(data: &[u8], off: usize, clock: u64) -> ChainState {
     let included_count = u64_at(data, off) & 0xF;
     let next_nonce = included_count + u64_at(data, off + 8) % 3;
-    let flags = if off + 40 < data.len() { data[off + 40] } else { 0 };
+    let flags = if off + 40 < data.len() {
+        data[off + 40]
+    } else {
+        0
+    };
     ChainState {
         next_nonce,
         included_count,
@@ -229,7 +233,12 @@ fn model_status(script: &Script) -> Option<DeadlineStatus> {
                 last_settled_ts: inbox.last_settled_ts,
                 pending_table_uid: Address::new([0x22; 32]),
             };
-            podseq_sui::deadline::classify(script.clock, script.margin, &inbox_status, oldest.as_ref())
+            podseq_sui::deadline::classify(
+                script.clock,
+                script.margin,
+                &inbox_status,
+                oldest.as_ref(),
+            )
         };
         if !status.is_halted() {
             return Some(status);

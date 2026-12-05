@@ -28,8 +28,8 @@ use alloy_primitives::B256;
 use libfuzzer_sys::fuzz_target;
 use podseq::bridge::RawSubmitError;
 use podseq::inbox::{
-    process_submission, PollState, SinkFuture, SubmissionLedger, SubmissionSink, TrackerError,
-    TrackedSubmission,
+    process_submission, PollState, SinkFuture, SubmissionLedger, SubmissionSink, TrackedSubmission,
+    TrackerError,
 };
 use podseq::metrics::PodseqMetrics;
 use std::future::Future;
@@ -610,7 +610,9 @@ fn check_log_invariants(log: &[&'static str]) {
             "a carrier entered the pool before its hash was durable (log {log:?})"
         );
         assert!(
-            log[carrier_idx + 1..].iter().all(|c| *c != "SendRawCarrier"),
+            log[carrier_idx + 1..]
+                .iter()
+                .all(|c| *c != "SendRawCarrier"),
             "the carrier entered the pool twice in one pass (log {log:?})"
         );
     }

@@ -18,8 +18,8 @@
 #![no_main]
 
 use alloy_primitives::keccak256;
-use libfuzzer_sys::fuzz_target;
 use k256::ecdsa::{RecoveryId, Signature, SigningKey, VerifyingKey};
+use libfuzzer_sys::fuzz_target;
 use podseq_sui::exit_queue::{
     eip191_preimage, eth_address, exit_payload, sign_exit_payload, EXIT_PAYLOAD_LEN,
 };
@@ -41,11 +41,14 @@ fn recovered_address(signature: &[u8; 65], payload: &[u8]) -> Option<[u8; 20]> {
     let mut rs = [0u8; 64];
     rs.copy_from_slice(&signature[..64]);
     let sig = Signature::from_slice(&rs).ok()?;
-    let key = VerifyingKey::recover_from_prehash(digest.as_slice(), &sig, recid)
-        .ok()?;
+    let key = VerifyingKey::recover_from_prehash(digest.as_slice(), &sig, recid).ok()?;
     let point = key.to_sec1_point(false);
     let addr_digest = keccak256(&point.as_bytes()[1..]);
-    Some(addr_digest[12..32].try_into().expect("32-byte digest has a 20-byte tail"))
+    Some(
+        addr_digest[12..32]
+            .try_into()
+            .expect("32-byte digest has a 20-byte tail"),
+    )
 }
 
 fuzz_target!(|data: &[u8]| {
@@ -53,7 +56,11 @@ fuzz_target!(|data: &[u8]| {
     let preimage = eip191_preimage(data);
     let mut header = b"\x19Ethereum Signed Message:\n".to_vec();
     header.extend_from_slice(data.len().to_string().as_bytes());
-    assert_eq!(&preimage[..header.len()], header.as_slice(), "EIP-191 header drift");
+    assert_eq!(
+        &preimage[..header.len()],
+        header.as_slice(),
+        "EIP-191 header drift"
+    );
     assert_eq!(preimage.len(), header.len() + data.len());
 
     if data.len() < 84 {
@@ -63,12 +70,20 @@ fuzz_target!(|data: &[u8]| {
     address.copy_from_slice(&data[0..20]);
     let mut amount = [0u8; 32];
     amount.copy_from_slice(&data[20..52]);
-    let recipient = Address::new(data[52..84].try_into().expect("84 bytes yields a 32-byte tail"));
+    let recipient = Address::new(
+        data[52..84]
+            .try_into()
+            .expect("84 bytes yields a 32-byte tail"),
+    );
     let recipient_bytes: &[u8] = recipient.as_ref();
 
     let payload = exit_payload(address, amount, recipient);
     assert_eq!(payload.len(), EXIT_PAYLOAD_LEN, "payload length drift");
-    assert_eq!(&payload[..15], MOVE_DOMAIN, "domain drift from the Move module");
+    assert_eq!(
+        &payload[..15],
+        MOVE_DOMAIN,
+        "domain drift from the Move module"
+    );
     assert_eq!(&payload[15..35], &address, "address field drift");
     assert_eq!(&payload[35..67], &amount, "amount field drift");
     assert_eq!(&payload[67..], recipient_bytes, "recipient field drift");
@@ -87,7 +102,10 @@ fuzz_target!(|data: &[u8]| {
     // Move module rejects, and the seam must still produce a well-formed
     // signature for it.
     let (signed_payload, signature) = sign_exit_payload(&key, address, amount, recipient);
-    assert_eq!(signed_payload, payload, "signer must sign the canonical payload");
+    assert_eq!(
+        signed_payload, payload,
+        "signer must sign the canonical payload"
+    );
     assert!(
         matches!(signature[64], 27 | 28),
         "v byte must be the Ethereum encoding, got {}",

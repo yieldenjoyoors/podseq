@@ -9,7 +9,8 @@
 
 use libfuzzer_sys::fuzz_target;
 use podseq_sui::rotation::{
-    derive_role, parse_rotation_state, plan, PreviousAuthority, PendingRotation, Role, RotationState,
+    derive_role, parse_rotation_state, plan, PendingRotation, PreviousAuthority, Role,
+    RotationState,
 };
 use sui_sdk_types::Address;
 

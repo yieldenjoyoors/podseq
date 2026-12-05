@@ -80,3 +80,10 @@ path = "fuzz_targets/block_integrity_gate.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "settle_routing"
+path = "fuzz_targets/settle_routing.rs"
+test = false
+doc = false
+bench = false

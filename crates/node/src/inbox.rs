@@ -1115,6 +1115,7 @@ pub async fn settle_with_gate(
             }
             result
         },
+        tokio::time::sleep,
     )
     .await;
     match committed {
@@ -1162,22 +1163,27 @@ fn settle_outcome(result: &Result<(), SettlementError>) -> SettleOutcome {
 /// shutdown. Unlike the generic backoff helper this loop sees typed errors:
 /// an equivocation abort stops the loop loudly (one gas burn, not an infinite
 /// one), a deadline abort re-checks the inclusion gate first, and everything
-/// else keeps the plain backoff. Returns `Some(())` when committed, `None`
-/// otherwise (the pending marker stays intact so the block is re-settled on
-/// restart).
-pub(crate) async fn settle_retry_loop<A, FutA, G, FutG>(
+/// else keeps the plain backoff. The inter-attempt sleep is injectable
+/// (`sleep_between`; production passes `tokio::time::sleep`) so the routing
+/// core is harness-driveable without a timer. Returns `Some(())` when
+/// committed, `None` otherwise (the pending marker stays intact so the block
+/// is re-settled on restart).
+pub async fn settle_retry_loop<A, FutA, G, FutG, S, FutS>(
     shutting_down: &Arc<AtomicBool>,
     initial: Duration,
     max_backoff: Duration,
     metrics: &PodseqMetrics,
     gate: G,
     mut attempt: A,
+    sleep_between: S,
 ) -> Option<()>
 where
     A: FnMut() -> FutA,
     FutA: std::future::Future<Output = Result<(), SettlementError>>,
     G: Fn() -> FutG,
     FutG: std::future::Future<Output = bool>,
+    S: Fn(Duration) -> FutS,
+    FutS: std::future::Future<Output = ()>,
 {
     let mut backoff = initial;
     loop {
@@ -1218,7 +1224,7 @@ where
                 }
             }
         }
-        tokio::time::sleep(backoff).await;
+        sleep_between(backoff).await;
         backoff = (backoff * 2).min(max_backoff);
     }
 }
@@ -1320,6 +1326,7 @@ mod tests {
                     Err(halt_error())
                 }
             },
+            tokio::time::sleep,
         )
         .await;
 
@@ -1369,6 +1376,7 @@ mod tests {
                     }
                 }
             },
+            tokio::time::sleep,
         )
         .await;
 
@@ -1413,6 +1421,7 @@ mod tests {
                     }
                 }
             },
+            tokio::time::sleep,
         )
         .await;
 
@@ -1452,6 +1461,7 @@ mod tests {
                     }
                 }
             },
+            tokio::time::sleep,
         )
         .await;
 
@@ -1479,6 +1489,7 @@ mod tests {
                     Err(deadline_error())
                 }
             },
+            tokio::time::sleep,
         )
         .await;
 
@@ -1513,11 +1524,67 @@ mod tests {
                     Err(SettlementError::Execution("rpc hiccup".into()))
                 }
             },
+            tokio::time::sleep,
         )
         .await;
 
         assert_eq!(settled, None);
         assert_eq!(attempts.load(Ordering::SeqCst), 0);
+    }
+
+    /// The sleep is injectable so the routing core is harness-driveable; the
+    /// recorded durations pin the backoff arithmetic itself: it doubles from
+    /// `initial` and caps at `max_backoff`, and the attempt that commits
+    /// consumes no sleep (there is nothing to wait between).
+    #[tokio::test]
+    async fn settle_retry_loop_records_the_backoff_sequence() {
+        let shutting_down = Arc::new(AtomicBool::new(false));
+        let metrics = PodseqMetrics::new();
+        let attempts = Arc::new(AtomicU32::new(0));
+        let attempts_clone = Arc::clone(&attempts);
+        let sleeps = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sleeps_handle = Arc::clone(&sleeps);
+
+        let settled = settle_retry_loop(
+            &shutting_down,
+            Duration::from_millis(1),
+            Duration::from_millis(5),
+            &metrics,
+            || async { true },
+            || {
+                let attempts = Arc::clone(&attempts_clone);
+                async move {
+                    let n = attempts.fetch_add(1, Ordering::SeqCst);
+                    if n < 5 {
+                        Err(SettlementError::Execution("rpc hiccup".into()))
+                    } else {
+                        Ok(())
+                    }
+                }
+            },
+            |d: Duration| {
+                let sleeps = Arc::clone(&sleeps_handle);
+                async move {
+                    sleeps.lock().unwrap().push(d);
+                }
+            },
+        )
+        .await;
+
+        assert_eq!(settled, Some(()));
+        assert_eq!(attempts.load(Ordering::SeqCst), 6);
+        let recorded = sleeps.lock().unwrap().clone();
+        assert_eq!(
+            recorded,
+            vec![
+                Duration::from_millis(1),
+                Duration::from_millis(2),
+                Duration::from_millis(4),
+                Duration::from_millis(5),
+                Duration::from_millis(5),
+            ],
+            "backoff doubles and caps at max_backoff; the committing attempt records no sleep"
+        );
     }
 
     const INBOX_ID: [u8; 32] = [0x11; 32];

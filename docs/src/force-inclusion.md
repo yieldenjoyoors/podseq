@@ -229,6 +229,22 @@ next settle carries the advanced cursor.
   - `settlement` `E_ROTATED` clears once the rotation watcher swaps the key;
     it retries like a transient failure.
 
+### Fuzzing the settle routing
+
+`settle_routing` (in `fuzz/`, libFuzzer + ASan) drives `settle_retry_loop`
+against an independent model of the routing table above, over scripted settle
+attempts drawn from the whole `SettlementError` space — every abort class by
+module and code (`inbox` deadline, both `settlement` equivocation codes,
+rotation, unknown aborts) plus the non-abort transports — with a scripted
+inclusion-gate verdict per consult and a shutdown that can flip mid-run. The
+oracle replays the documented routing with its own loop and compares the
+outcome, the attempt count, `podseq_settlement_abort_total`, the backoff
+sequence (doubling, capped), and the gate-consult log. A differential failure
+means the implementation or this page drifted: an abort routed as transient,
+an equivocation resubmitted (every abort burns real gas), a re-gate skipped
+or run on a non-deadline failure, a wrong backoff step, or a recoverable
+settle stopped.
+
 ## Un-includable submissions
 
 `inbox::submit` accepts any non-empty bytes, and Reth only puts signed
