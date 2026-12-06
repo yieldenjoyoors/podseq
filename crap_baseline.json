@@ -7941,7 +7941,7 @@
     {
       "file": "./e2e/walrus.rs",
       "function": "append_exchange_swap",
-      "line": 297,
+      "line": 363,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -7949,7 +7949,7 @@
     {
       "file": "./e2e/walrus.rs",
       "function": "daemon_service",
-      "line": 246,
+      "line": 312,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -7957,7 +7957,7 @@
     {
       "file": "./e2e/walrus.rs",
       "function": "e2e_walrus_config",
-      "line": 386,
+      "line": 452,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -7965,7 +7965,7 @@
     {
       "file": "./e2e/walrus.rs",
       "function": "ensure_client_config",
-      "line": 222,
+      "line": 224,
       "cyclomatic": 6.0,
       "coverage": null,
       "crap": 42.0
@@ -7981,7 +7981,7 @@
     {
       "file": "./e2e/walrus.rs",
       "function": "fund_wallet",
-      "line": 410,
+      "line": 476,
       "cyclomatic": 8.0,
       "coverage": null,
       "crap": 72.0
@@ -8005,7 +8005,7 @@
     {
       "file": "./e2e/walrus.rs",
       "function": "refill_failure_message",
-      "line": 491,
+      "line": 557,
       "cyclomatic": 3.0,
       "coverage": null,
       "crap": 12.0
@@ -8013,7 +8013,7 @@
     {
       "file": "./e2e/walrus.rs",
       "function": "refill_wallet",
-      "line": 458,
+      "line": 524,
       "cyclomatic": 2.0,
       "coverage": null,
       "crap": 6.0
@@ -8021,7 +8021,7 @@
     {
       "file": "./e2e/walrus.rs",
       "function": "refill_wallet_with",
-      "line": 514,
+      "line": 580,
       "cyclomatic": 4.0,
       "coverage": null,
       "crap": 20.0
@@ -8029,7 +8029,7 @@
     {
       "file": "./e2e/walrus.rs",
       "function": "swap_amount",
-      "line": 400,
+      "line": 466,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -8037,7 +8037,7 @@
     {
       "file": "./e2e/walrus.rs",
       "function": "swap_sui_for_wal",
-      "line": 356,
+      "line": 422,
       "cyclomatic": 5.0,
       "coverage": null,
       "crap": 30.0
@@ -8053,7 +8053,7 @@
     {
       "file": "./e2e/walrus.rs",
       "function": "wait_for_daemon",
-      "line": 557,
+      "line": 623,
       "cyclomatic": 5.0,
       "coverage": null,
       "crap": 30.0
@@ -8069,7 +8069,7 @@
     {
       "file": "./e2e/walrus.rs",
       "function": "wallet_key_for",
-      "line": 336,
+      "line": 402,
       "cyclomatic": 3.0,
       "coverage": null,
       "crap": 12.0
@@ -8081,6 +8081,14 @@
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
+    },
+    {
+      "file": "./e2e/walrus.rs",
+      "function": "with_daemon_wallet_config",
+      "line": 263,
+      "cyclomatic": 16.0,
+      "coverage": null,
+      "crap": 272.0
     },
     {
       "file": "./e2e/walrus.rs",

@@ -53,6 +53,14 @@ stores from a wallet the test funds automatically at bring-up:
   keystore path and activating the wallet address — the daemon's Sui
   `WalletContext` refuses to start from a bare keystore ("could not find a
   valid wallet config file", the 2026-12-03 bring-up failure);
+- the daemon's own client config (`walrus/client.yaml`) pointing at that
+  wallet config via `wallet_config: path:` (`ensure_client_config` injects
+  the key into whatever it fetches or falls back to). The walrus binary
+  resolves its wallet from `./sui_config.yaml` in its working directory or
+  `~/.sui/sui_config/client.yaml` — never from `SUI_CONFIG_DIR` — so the
+  wallet config must be named in the client config explicitly ("could not
+  find a valid wallet config file" again on the 2026-12-05 compose-up, with
+  the config sitting in the mount the whole time);
 - SUI topped to the funding targets through the release-profile
   `faucet-refill` helper (one PoW payout per round, so the grind outruns the
   checkpoint freshness window); after a payout the refill waits for it to

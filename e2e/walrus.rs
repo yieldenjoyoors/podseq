@@ -218,7 +218,9 @@ fn write_client_config(workdir: &Path, content: &str) -> Result<PathBuf> {
 
 /// Writes the daemon's client config into the workdir, preferring a fresh
 /// fetch of the canonical testnet config and falling back to the committed
-/// fixture when the docs site is unreachable.
+/// fixture when the docs site is unreachable. Every source is passed through
+/// [`with_daemon_wallet_config`] before landing on disk: the walrus binary
+/// resolves its wallet from this file, not from `SUI_CONFIG_DIR`.
 pub async fn ensure_client_config(workdir: &Path, http: &reqwest::Client) -> Result<PathBuf> {
     let fetched = async {
         let resp = http
@@ -236,7 +238,71 @@ pub async fn ensure_client_config(workdir: &Path, http: &reqwest::Client) -> Res
         // the stable fallback.
         _ => CLIENT_CONFIG_FIXTURE.to_string(),
     };
-    write_client_config(workdir, &content)
+    write_client_config(workdir, &with_daemon_wallet_config(&content))
+}
+
+/// Points the client config's `wallet_config` at the daemon's Sui wallet
+/// config ([`CONTAINER_SUI_CONFIG_DIR`]/`client.yaml`), which
+/// [`prepare_wallet`] writes into the mounted directory. The walrus binary's
+/// own wallet discovery (`./sui_config.yaml` relative to its working
+/// directory, then the system-wide `~/.sui/sui_config/client.yaml`) never
+/// consults `SUI_CONFIG_DIR`, so a container whose client config names no
+/// wallet exits "could not find a valid wallet config file" before readiness
+/// — the 2026-12-05 compose-up failure on image 1.61.0, with the wallet
+/// config sitting in the mount the whole time.
+///
+/// Handles every shape the config arrives in: no `wallet_config` key (the
+/// canonical testnet config and the committed fixture today), the
+/// docs-template block with the path commented out (duplicate mapping keys
+/// are a serde_yaml error, so the key is filled in, never re-added), an
+/// existing `path` pointing elsewhere, and the inline `wallet_config: <path>`
+/// string form from the publisher guide. An `active_address` override inside
+/// an existing block is dropped: it would redirect the daemon away from the
+/// funded address `prepare_wallet` activates. Idempotent — applying it twice
+/// yields the same bytes as once.
+pub fn with_daemon_wallet_config(content: &str) -> String {
+    let wallet_path = format!("{CONTAINER_SUI_CONFIG_DIR}/client.yaml");
+    let wallet_entry = format!("wallet_config:\n  path: {wallet_path}\n");
+    let mut out: Vec<&str> = Vec::new();
+    let mut in_block = false;
+    let mut injected = false;
+    for line in content.lines() {
+        let top_level = !line.starts_with([' ', '\t']);
+        let blank_or_comment = line.trim().is_empty() || line.trim_start().starts_with('#');
+        if !injected && line.starts_with("wallet_config:") {
+            let inline = line["wallet_config:".len()..].trim();
+            out.extend(wallet_entry.trim_end().split('\n'));
+            injected = true;
+            // A bare-string inline value (`wallet_config: /path`) has no
+            // continuation; only a `null`/absent value opens a block whose
+            // entries follow.
+            in_block = inline.is_empty() || inline == "~";
+            continue;
+        }
+        if in_block && top_level && !blank_or_comment {
+            in_block = false;
+        }
+        // Inside an existing block our path stands and any address override
+        // goes; commented template lines are kept as-is.
+        if in_block && !blank_or_comment {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("path:") || trimmed.starts_with("active_address:") {
+                continue;
+            }
+        }
+        out.push(line);
+    }
+    if !injected {
+        if let Some(last) = out.last() {
+            if !last.is_empty() {
+                out.push("");
+            }
+        }
+        out.extend(wallet_entry.trim_end().split('\n'));
+    }
+    let mut result = out.join("\n");
+    result.push('\n');
+    result
 }
 
 /// The compose `walrus` service: one daemon serving both the publisher write
@@ -1004,6 +1070,121 @@ mod tests {
         assert!(
             workdir.path().join("walrus/sub-wallets").exists(),
             "sub-wallets directory pre-created"
+        );
+    }
+
+    #[test]
+    fn processed_client_config_names_the_daemon_wallet() {
+        // The walrus binary's own wallet discovery (`./sui_config.yaml` in
+        // its cwd, then `~/.sui/sui_config/client.yaml`) never consults
+        // `SUI_CONFIG_DIR`, so whatever lands in `client.yaml` must point at
+        // the wallet config `prepare_wallet` writes into the container —
+        // without this the daemon exits "could not find a valid wallet
+        // config file" before readiness (the 2026-12-05 compose-up failure,
+        // image 1.61.0, despite the wallet config existing in the mount).
+        let processed = with_daemon_wallet_config(CLIENT_CONFIG_FIXTURE);
+        let expected_path = format!("{CONTAINER_SUI_CONFIG_DIR}/client.yaml");
+        assert!(
+            processed.contains(&format!("wallet_config:\n  path: {expected_path}\n")),
+            "processed config names the daemon wallet: {processed}"
+        );
+    }
+
+    #[test]
+    fn wallet_config_injection_rewrites_a_fetched_template_block() {
+        // The docs-side configs ship a `wallet_config:` template with the
+        // path commented out; injecting must fill it in without duplicating
+        // the key (duplicate mapping keys are a serde_yaml error).
+        let fetched = "system_object: 0x1\nrpc_urls:\n  - https://fullnode.testnet.sui.io:443\nwallet_config:\n# Optional path to the wallet config file.\n# path: ~/.sui/sui_config/client.yaml\n# Sui environment to use.\nactive_env: testnet\n";
+        let processed = with_daemon_wallet_config(fetched);
+        let expected_path = format!("{CONTAINER_SUI_CONFIG_DIR}/client.yaml");
+        assert_eq!(
+            processed.matches("wallet_config:").count(),
+            1,
+            "one wallet_config key: {processed}"
+        );
+        assert!(
+            processed.contains(&format!("wallet_config:\n  path: {expected_path}\n")),
+            "path filled in ahead of the template comments: {processed}"
+        );
+        assert!(
+            !processed.contains("\n  path: ~/.sui/"),
+            "the commented template path stays commented: {processed}"
+        );
+    }
+
+    #[test]
+    fn wallet_config_injection_replaces_foreign_path_and_address_overrides() {
+        // A fetched block already pointing elsewhere must be repointed at
+        // our wallet, and an `active_address` override must go — it would
+        // redirect the daemon's wallet away from the funded address
+        // `prepare_wallet` activates.
+        let fetched = "system_object: 0x1\nwallet_config:\n  path: /elsewhere/client.yaml\n  active_address: 0xabcdef0123456789\nrpc_urls:\n  - https://fullnode.testnet.sui.io:443\n";
+        let processed = with_daemon_wallet_config(fetched);
+        let expected_path = format!("{CONTAINER_SUI_CONFIG_DIR}/client.yaml");
+        assert!(
+            processed.contains(&format!("wallet_config:\n  path: {expected_path}\n")),
+            "repointed at the daemon wallet: {processed}"
+        );
+        assert!(
+            !processed.contains("/elsewhere/client.yaml"),
+            "foreign path dropped: {processed}"
+        );
+        assert!(
+            !processed.contains("active_address:"),
+            "address override dropped, the wallet config's own pick stands: {processed}"
+        );
+        assert!(
+            processed.contains("rpc_urls:"),
+            "everything outside the block untouched: {processed}"
+        );
+    }
+
+    #[test]
+    fn wallet_config_injection_handles_the_inline_path_form() {
+        // The publisher-guide form writes the wallet as a bare string value
+        // (`wallet_config: /path`); rewrite it as the map form so the path
+        // key stays authoritative.
+        let fetched = "system_object: 0x1\nwallet_config: /opt/walrus/config/publisher/sui_client.yaml\nrpc_urls:\n  - https://fullnode.testnet.sui.io:443\n";
+        let processed = with_daemon_wallet_config(fetched);
+        let expected_path = format!("{CONTAINER_SUI_CONFIG_DIR}/client.yaml");
+        assert!(
+            processed.contains(&format!("wallet_config:\n  path: {expected_path}\n")),
+            "inline form rewritten as the map form: {processed}"
+        );
+        assert!(
+            !processed.contains("/opt/walrus/config/publisher/sui_client.yaml"),
+            "inline path dropped: {processed}"
+        );
+    }
+
+    #[test]
+    fn wallet_config_injection_is_idempotent() {
+        for content in [
+            CLIENT_CONFIG_FIXTURE,
+            "system_object: 0x1\nwallet_config:\n# path: ~/.sui/sui_config/client.yaml\nrpc_urls:\n  - https://fullnode.testnet.sui.io:443\n",
+        ] {
+            let once = with_daemon_wallet_config(content);
+            let twice = with_daemon_wallet_config(&once);
+            assert_eq!(
+                once, twice,
+                "injecting twice changes nothing: {twice}"
+            );
+        }
+    }
+
+    #[test]
+    fn wallet_config_injection_appends_after_the_existing_keys() {
+        let content = "system_object: 0x1\nrpc_urls:\n  - https://fullnode.testnet.sui.io:443\n";
+        let processed = with_daemon_wallet_config(content);
+        let expected_path = format!("{CONTAINER_SUI_CONFIG_DIR}/client.yaml");
+        assert!(
+            processed.starts_with(content),
+            "original keys byte-identical up front: {processed}"
+        );
+        assert!(
+            processed.ends_with(&format!("wallet_config:\n  path: {expected_path}\n")),
+            "block appended at the end: {processed}"
         );
     }
 

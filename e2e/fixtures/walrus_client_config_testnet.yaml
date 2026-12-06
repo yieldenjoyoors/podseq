@@ -5,6 +5,11 @@
 # `e2e/walrus.rs::ensure_client_config`, which re-fetches the canonical copy
 # at bring-up and only lands here when the docs site is unreachable.
 #
+# `ensure_client_config` injects the daemon `wallet_config` (pointing at the
+# mounted Sui wallet config) into this content before writing it to disk —
+# the walrus binary resolves its wallet from the client config, not from
+# `SUI_CONFIG_DIR` — so a refreshed fixture needs no wallet_config key.
+#
 # NOTE: walrus-service uses these IDs to detect network defaults. Changing them changes node
 # behavior and must be coordinated.
 system_object: 0x6c2547cbbc38025cf3adac45f63cb0a8d12ecf777cdc75a4971612bf97fdf6af
