@@ -47,3 +47,7 @@ path = "tests/full_stack.rs"
 [[bin]]
 name = "faucet-refill"
 path = "bin/faucet-refill.rs"
+
+[[bin]]
+name = "loadtest"
+path = "bin/loadtest.rs"

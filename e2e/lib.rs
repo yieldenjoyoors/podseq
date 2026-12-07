@@ -14,6 +14,7 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 
 pub mod faucet;
+pub mod loadgen;
 pub mod walrus;
 
 /// Reth image tag pinned for reproducible CI runs.

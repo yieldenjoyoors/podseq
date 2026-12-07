@@ -277,6 +277,59 @@ async fn full_stack_produces_settles_and_serves_blobs() -> Result<()> {
         .context("carrier drill failed")?;
     println!("e2e: un-includable submission carried end to end");
 
+    // ---- Bounded load phase: the first performance regression gate ----
+    // 1-wei transfers at 25 tps for 20 s stress the sequencing path without
+    // meaningful gas spend. Every submission must land within the receipt
+    // timeout, p95 inclusion latency must stay under 30 s, and included tps
+    // must hold above 5 — loose bounds that catch structural regressions.
+    eprintln!("e2e: load phase — 25 tps for 20 s");
+    let nonce_base = eth_get_transaction_count(&http, &rpc_url, from).await?;
+    let report = podseq_e2e::loadgen::run_load(
+        &http,
+        &rpc_url,
+        &signer,
+        from,
+        chain_id,
+        nonce_base,
+        25,
+        Duration::from_secs(20),
+        Duration::from_secs(30),
+    )
+    .await
+    .context("load phase failed")?;
+    println!(
+        "e2e: load — submitted {} included {} failed {} tps {:.1} p50 {} ms p95 {} ms max {} ms",
+        report.submitted,
+        report.included,
+        report.failed,
+        report.included_tps,
+        report.latency.p50_ms,
+        report.latency.p95_ms,
+        report.latency.max_ms
+    );
+    assert!(
+        report.failed == 0,
+        "load phase dropped {} submissions",
+        report.failed
+    );
+    assert!(
+        report.included as f64 >= 0.8 * report.submitted as f64,
+        "load inclusion rate under 80%: {}/{}",
+        report.included,
+        report.submitted
+    );
+    assert!(
+        report.latency.p95_ms < 30_000,
+        "load p95 inclusion latency {} ms over the 30 s bound",
+        report.latency.p95_ms
+    );
+    assert!(
+        report.included_tps >= 5.0,
+        "included tps {:.1} under the 5 tps floor",
+        report.included_tps
+    );
+    println!("e2e: load phase within bounds");
+
     Ok(())
 }
 
