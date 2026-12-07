@@ -30,6 +30,15 @@ updates:
     directory: /fuzz
     schedule:
       interval: weekly
+    ignore:
+      # The fuzz lock carries jsonwebtoken only transitively (the targets
+      # compile podseq-engine, whose Engine-API JWT path uses alloy's
+      # JwtSecret — HS256 only, the rsa RS* code path is never reachable).
+      # jsonwebtoken 11 still requires rsa ^0.9, so bumping does not clear
+      # the rsa advisory (patched in rsa 0.10.0, which no jsonwebtoken
+      # release accepts yet); alloy-rpc-types-engine pins jsonwebtoken 10.
+      # Revisit when alloy adopts a jsonwebtoken built on rsa >= 0.10.
+      - dependency-name: jsonwebtoken
 
   - package-ecosystem: npm
     directory: /web
