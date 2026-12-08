@@ -192,7 +192,9 @@ pub async fn collect_receipts(
                 http,
                 rpc_url,
                 "eth_getTransactionReceipt",
-                vec![serde_json::Value::String(format!("0x{}", tx.hash))],
+                // The stored hash is the sendRawTransaction result, already
+                // 0x-prefixed — pass it verbatim.
+                vec![serde_json::Value::String(tx.hash.clone())],
             )
             .await
             .with_context(|| format!("receipt lookup {}", tx.hash))?;
@@ -302,33 +304,66 @@ mod tests {
         assert!(load_report(10, 4, 5, 1.0, &[]).is_err());
     }
 
-    /// Offline engine test against a scripted JSON-RPC stub: the send loop
-    /// and receipt collector must account every tx with zero failures.
+    /// Offline engine test against a VALIDATING JSON-RPC stub: the stub
+    /// issues a distinct hash per send and errors on any receipt lookup
+    /// whose hash it never issued, so a malformed lookup key (e.g. a double
+    /// `0x` prefix on the already-prefixed node result) fails the run
+    /// instead of silently timing every tx out.
     #[tokio::test]
-    async fn engine_runs_against_a_scripted_rpc_stub() {
+    async fn engine_runs_against_a_validating_rpc_stub() {
+        use std::collections::HashSet;
+        use std::sync::{Arc, Mutex};
+
+        let issued: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let stub_issued = Arc::clone(&issued);
         let server = tokio::spawn(async move {
             loop {
                 let Ok((mut sock, _)) = listener.accept().await else {
                     break;
                 };
+                let stub_issued = Arc::clone(&stub_issued);
                 tokio::spawn(async move {
                     use tokio::io::{AsyncReadExt, AsyncWriteExt};
                     let mut buf = vec![0u8; 4096];
                     let _ = sock.read(&mut buf).await;
                     let text = String::from_utf8_lossy(&buf).to_string();
-                    let body = if text.contains("eth_sendRawTransaction") {
-                        r#"{"jsonrpc":"2.0","id":1,"result":"0xabc123"}"#
-                    } else if text.contains("eth_gasPrice") {
-                        r#"{"jsonrpc":"2.0","id":1,"result":"0x1"}"#
-                    } else {
-                        r#"{"jsonrpc":"2.0","id":1,"result":{"status":"0x1"}}"#
+                    let body = text
+                        .rsplit("\r\n\r\n")
+                        .next()
+                        .unwrap_or("")
+                        .trim_end_matches('\0')
+                        .trim();
+                    let req: serde_json::Value =
+                        serde_json::from_str(body).unwrap_or(serde_json::Value::Null);
+                    let method = req["method"].as_str().unwrap_or_default().to_string();
+                    let payload = match method.as_str() {
+                        "eth_sendRawTransaction" => {
+                            let raw = req["params"][0].as_str().unwrap_or_default();
+                            let hash =
+                                format!("{:#x}", alloy_primitives::keccak256(raw.as_bytes()));
+                            stub_issued.lock().unwrap().insert(hash.clone());
+                            format!("{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"{hash}\"}}")
+                        }
+                        "eth_gasPrice" => {
+                            r#"{"jsonrpc":"2.0","id":1,"result":"0x1"}"#.to_string()
+                        }
+                        "eth_getTransactionReceipt" => {
+                            let lookup = req["params"][0].as_str().unwrap_or_default();
+                            if stub_issued.lock().unwrap().contains(lookup) {
+                                r#"{"jsonrpc":"2.0","id":1,"result":{"status":"0x1"}}"#
+                                    .to_string()
+                            } else {
+                                r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown tx hash"}}"#.to_string()
+                            }
+                        }
+                        _ => r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"unknown method"}}"#.to_string(),
                     };
                     let resp = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                        body.len(),
-                        body
+                        payload.len(),
+                        payload
                     );
                     let _ = sock.write_all(resp.as_bytes()).await;
                 });
@@ -351,7 +386,7 @@ mod tests {
             Duration::from_secs(3),
         )
         .await
-        .expect("load run against the stub");
+        .expect("load run against the validating stub");
         server.abort();
         assert_eq!(report.failed, 0);
         assert_eq!(report.included, report.submitted);
