@@ -87,3 +87,10 @@ path = "fuzz_targets/settle_routing.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "tracker_gate"
+path = "fuzz_targets/tracker_gate.rs"
+test = false
+doc = false
+bench = false

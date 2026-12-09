@@ -14,6 +14,7 @@
 //! is even built. Contract-side enforcement is the settlement entrypoint's
 //! deadline check (see `docs/src/force-inclusion.md`).
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -347,29 +348,56 @@ impl InboxTracker {
         Ok(self.store.included_count()?)
     }
 
-    /// Settlement gate: `Halt` when a tracked nonce is past its block
+    /// Settlement gate: `Halt` when any tracked nonce is past its block
     /// deadline without inclusion, `Clear` otherwise.
+    ///
+    /// Audits every submitted nonce: deadline heights are not non-decreasing
+    /// in nonce order — the block budget is chain-derived and can shrink
+    /// between syncs (an operator narrowing applies immediately), so a nonce
+    /// tracked later can carry an earlier deadline than one tracked before
+    /// it. The reported halt names the most overdue nonce (smallest
+    /// deadline height; the lowest nonce wins a tie).
     pub fn halt_check(&self, next_height: u64) -> Result<HaltCheck, TrackerError> {
-        for (nonce, record) in self.store.snapshot()? {
-            let NonceRecord::Submitted {
-                deadline_height, ..
-            } = record
-            else {
-                continue;
-            };
-            if deadline_height < next_height {
-                return Ok(HaltCheck::Halt {
+        Ok(
+            match most_overdue_deadline(&self.store.snapshot()?, next_height) {
+                Some((nonce, deadline_height)) => HaltCheck::Halt {
                     nonce,
                     deadline_height,
                     next_height,
-                });
-            }
-            // Deadlines are non-decreasing in nonce order (each sync anchors
-            // at a later height), so the first submitted nonce decides.
-            break;
-        }
-        Ok(HaltCheck::Clear)
+                },
+                None => HaltCheck::Clear,
+            },
+        )
     }
+}
+
+/// The most overdue submitted nonce at `next_height`: smallest deadline
+/// height, lowest nonce on a tie. `None` when every pending deadline is
+/// still ahead of the settlement height.
+fn most_overdue_deadline(
+    records: &BTreeMap<u64, NonceRecord>,
+    next_height: u64,
+) -> Option<(u64, u64)> {
+    let mut overdue: Option<(u64, u64)> = None;
+    for (nonce, record) in records {
+        let NonceRecord::Submitted {
+            deadline_height, ..
+        } = record
+        else {
+            continue;
+        };
+        if *deadline_height >= next_height {
+            continue;
+        }
+        let better = match overdue {
+            Some((_, height)) => *deadline_height < height,
+            None => true,
+        };
+        if better {
+            overdue = Some((*nonce, *deadline_height));
+        }
+    }
+    overdue
 }
 
 /// Parses a stored hex tx hash back into a digest.
@@ -1987,6 +2015,118 @@ mod tests {
             .observe_transactions(11, &[bytes_of(b"tx-a")])
             .unwrap();
         assert_eq!(r.tracker.halt_check(500).unwrap(), HaltCheck::Clear);
+    }
+
+    #[tokio::test]
+    async fn halt_gate_audits_every_pending_deadline_not_just_the_first_nonce() {
+        // Deadline heights are NOT non-decreasing in nonce order across a
+        // budget shift: an operator narrowing (or any later, smaller chain
+        // window) gives a nonce tracked after the shift a smaller block
+        // budget than one tracked before it, so the later nonce can carry
+        // the earlier deadline. The gate must audit every pending deadline;
+        // stopping at the first tracked nonce would settle past a live
+        // deadline and leave the refusal to the contract's abort loop.
+        let dir = tmp_dir();
+        let transport = Arc::new(MockTransport::with_inbox(1, 0, &[(0, b"tx-a")]));
+        {
+            let tracker = InboxTracker::new(
+                Arc::clone(&transport) as Arc<dyn InboxTransport>,
+                Address::new(INBOX_ID),
+                InboxStore::new(&dir),
+                600,
+                1_000,
+                None,
+            );
+            let fresh = tracker.sync(100).await.unwrap();
+            assert_eq!(fresh[0].deadline_height, 700);
+            // (budget shift: the operator narrows the window on chain)
+        }
+        let inbox_id = Address::new(INBOX_ID);
+        let package = Address::new(PACKAGE_ID);
+        let mut mock = MockTransport::with_inbox(2, 0, &[(0, b"tx-a"), (1, b"tx-b")]);
+        mock.objects
+            .insert(podseq_sui::deadline::SUI_CLOCK_ID, clock_bytes(1_000_000));
+        mock.objects.insert(
+            podseq_sui::inbox::window_field_id(inbox_id, package),
+            window_field_bytes(120_000),
+        );
+        let transport = Arc::new(mock);
+        let tracker = InboxTracker::new(
+            Arc::clone(&transport) as Arc<dyn InboxTransport>,
+            inbox_id,
+            InboxStore::new(&dir),
+            600,
+            1_000,
+            Some(package),
+        );
+        let fresh = tracker.sync(102).await.unwrap();
+        assert_eq!(fresh.len(), 1, "nonce 0 is already tracked");
+        assert_eq!(fresh[0].deadline_height, 222);
+
+        // Nonce 1's deadline (222) passed at 300 while nonce 0's (700) has
+        // not: the gate must refuse settlement naming the overdue nonce.
+        assert_eq!(
+            tracker.halt_check(300).unwrap(),
+            HaltCheck::Halt {
+                nonce: 1,
+                deadline_height: 222,
+                next_height: 300,
+            }
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn halt_gate_names_the_most_overdue_nonce() {
+        // Two pending deadlines past the consult height: the halt names the
+        // smaller deadline height (equal deadlines keep the lowest nonce,
+        // the snapshot's iteration order).
+        let dir = tmp_dir();
+        let transport = Arc::new(MockTransport::with_inbox(1, 0, &[(0, b"tx-a")]));
+        {
+            let tracker = InboxTracker::new(
+                Arc::clone(&transport) as Arc<dyn InboxTransport>,
+                Address::new(INBOX_ID),
+                InboxStore::new(&dir),
+                5,
+                1_000,
+                None,
+            );
+            let fresh = tracker.sync(100).await.unwrap();
+            assert_eq!(fresh[0].deadline_height, 105);
+        }
+        let inbox_id = Address::new(INBOX_ID);
+        let package = Address::new(PACKAGE_ID);
+        let mut mock = MockTransport::with_inbox(2, 0, &[(0, b"tx-a"), (1, b"tx-b")]);
+        mock.objects
+            .insert(podseq_sui::deadline::SUI_CLOCK_ID, clock_bytes(1_000_000));
+        mock.objects.insert(
+            podseq_sui::inbox::window_field_id(inbox_id, package),
+            window_field_bytes(3_000),
+        );
+        let transport = Arc::new(mock);
+        let tracker = InboxTracker::new(
+            Arc::clone(&transport) as Arc<dyn InboxTransport>,
+            inbox_id,
+            InboxStore::new(&dir),
+            5,
+            1_000,
+            Some(package),
+        );
+        let fresh = tracker.sync(101).await.unwrap();
+        assert_eq!(fresh[0].deadline_height, 104);
+
+        // Both overdue at 200: nonce 1's deadline (104) beats nonce 0's
+        // (105) — the more overdue one is named.
+        assert_eq!(
+            tracker.halt_check(200).unwrap(),
+            HaltCheck::Halt {
+                nonce: 1,
+                deadline_height: 104,
+                next_height: 200,
+            }
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[tokio::test]

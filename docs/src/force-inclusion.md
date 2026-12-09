@@ -207,6 +207,17 @@ next settle carries the advanced cursor.
   the pending-block store. A crash between inclusion and settle then re-derives the
   cursor from local block data, and the idempotent `settle` re-submit lands the
   same state.
+- Audit every pending deadline at the settlement gate, not just the first tracked
+  nonce. On chain, deadlines are monotonic in nonce order (each entry keeps its
+  submit-time deadline), so the contract's own check can look at one entry. The
+  sequencer's gate runs on block-budget proxies instead: each sync anchors
+  `sync height + block budget`, and the budget is chain-derived, so an operator
+  narrowing between syncs gives a nonce tracked later a smaller budget — and an
+  earlier deadline height — than one tracked before it. A gate that stops at the
+  first nonce would settle past a live deadline and leave the refusal to the
+  contract's abort loop, burning roughly 1M MIST per refused settle until the
+  overdue transaction is included. The gate therefore scans every submitted nonce
+  and names the most overdue.
 - Bound settlement lag: the on-chain inclusion cursor only advances on settle, so
   DA batches also flush by age (`walrus.batch_flush_ms`, default 2 min) and never
   wait indefinitely for the size threshold. With 5 flush opportunities inside the
@@ -244,6 +255,34 @@ means the implementation or this page drifted: an abort routed as transient,
 an equivocation resubmitted (every abort burns real gas), a re-gate skipped
 or run on a non-deadline failure, a wrong backoff step, or a recoverable
 settle stopped.
+
+### Fuzzing the tracker gate
+
+`tracker_gate` (in `fuzz/`, libFuzzer + ASan) drives `InboxTracker` end to end —
+sync, window refresh, inclusion marking, `halt_check`, the settle cursor —
+against an independent model of the rules above, over a persistent marker store
+and a scripted Sui transport that can change state and degrade between every
+read. Three passes per input drive budget shifts across pass boundaries: track
+under the wide window, narrow the on-chain window, then include through the
+narrowed budget. The oracle restates the documented loop with its own state:
+a successful window read swaps the budget while any transport failure keeps
+the previous one, a failed inbox read tracks nothing, pruned entries skip and
+retry, inclusion is terminal (a second inclusion at a different height is a
+rejection, at the same height a no-op, an untracked nonce is corruption), and
+the gate verdict audits every submitted nonce, naming the most overdue.
+
+Ten corpus seeds pin the outcome classes: a plain halt, the budget shift that
+names a later-tracked nonce (the regression class the audit fix closed), late
+inclusion clearing the gate, a degraded window read keeping the budget, a
+double-include rejection, a receipt-guard mark on an untracked nonce, a pruned
+entry retried on a later pass, an elapsed and an unelapsed staged widening,
+and a failed inbox read tracking nothing. Sensitivity is mutation-proven:
+reintroducing the first-nonce break crashes the corpus on the budget-shift
+seed, and the audited core passes it. The harness is deterministic — every
+deadline is a block height and the transport is in-memory — so a differential
+failure means the implementation or this page drifted: a missed audit, a halt
+on a clear chain, a budget swap on a degraded read, a lost inclusion, or a
+double-include recorded.
 
 ## Un-includable submissions
 
