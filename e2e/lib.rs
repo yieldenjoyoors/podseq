@@ -1333,6 +1333,9 @@ fn early_failure_with<T>(
 fn failure_annotation(phases: &[PhaseRecord], err: &str) -> String {
     let summary = phase_summary(phases);
     let summary = summary.trim_end().replace('\n', ", ");
+    // GitHub drops everything after the first newline of a workflow command,
+    // so the error text is flattened too (it carries stderr tails).
+    let err = err.replace('\n', " | ");
     format!("::error title=podseq-e2e startup failed::phases: {summary} | error: {err}")
 }
 
@@ -1580,6 +1583,25 @@ mod tests {
         assert!(
             !annotation.contains('\n'),
             "workflow commands are single-line"
+        );
+    }
+
+    /// The error text itself can be multiline (refill_failure_message rides
+    /// in there with a stderr tail) — GitHub drops everything after the first
+    /// newline of a workflow command, so the annotation must flatten it.
+    #[test]
+    fn failure_annotation_flattens_a_multiline_error() {
+        let annotation = super::failure_annotation(
+            &[],
+            "faucet refill helper failed: exit status: 1\n--- stderr tail ---\nfaucet did not pay after 3 attempts",
+        );
+        assert!(
+            !annotation.contains('\n'),
+            "workflow commands are single-line: {annotation}"
+        );
+        assert!(
+            annotation.contains("faucet did not pay after 3 attempts"),
+            "the cause survives the flattening: {annotation}"
         );
     }
 }

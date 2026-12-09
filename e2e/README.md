@@ -62,12 +62,18 @@ stores from a wallet the test funds automatically at bring-up:
   find a valid wallet config file" again on the 2026-12-05 compose-up, with
   the config sitting in the mount the whole time);
 - SUI topped to the funding targets through the release-profile
-  `faucet-refill` helper (one PoW payout per round, so the grind outruns the
-  checkpoint freshness window); after a payout the refill waits for it to
-  land in the balance (checkpoint latency and the load-balanced RPC pool
-  make a single immediate re-read race the payout), and the helper's
-  per-round output is captured to `faucet-refill-output.txt` in the evidence
-  dir on success and failure;
+  `faucet-refill` helper (one PoW payout per round, each grind bounded by
+  the challenge's acceptance `windowSeconds` — a proof ground past the
+  window is rejected stale, so hitting the bound re-rolls the challenge
+  with `margin` 1, the quoted difficulty: the old margin 8 demanded proofs
+  8x harder than the window could accept on CI hardware and every grind
+  staled); a round whose faucet attempts exhaust against a drain/overload
+  window consumes its budget slot but does not abort the refill — the
+  round budget carries 2 slack rounds over the faucet-request minimum; after
+  a payout the refill waits for it to land in the balance (checkpoint latency
+  and the load-balanced RPC pool make a single immediate re-read race the
+  payout), and the helper's per-round output is captured to
+  `faucet-refill-output.txt` in the evidence dir on success and failure;
 - WAL converted from that SUI by our own exchange-swap PTB
   (`e2e/walrus.rs::append_exchange_swap`): `SplitCoins(Gas)` materializes a
   SUI coin from the address balance, `wal_exchange::exchange_all_for_wal`

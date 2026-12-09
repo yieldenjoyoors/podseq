@@ -11,7 +11,7 @@
 //! retried inside the freshness window; anything carrying a transaction digest
 //! must be resolved before another payout is requested.
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use argon2::{Algorithm, Argon2, Params, Version};
 use serde::Deserialize;
 
@@ -144,17 +144,31 @@ pub fn threshold_for(difficulty: u64) -> u64 {
     (((u128::from(u64::MAX)) + 1) / u128::from(difficulty)) as u64
 }
 
+/// The outcome of one grind attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GrindOutcome {
+    /// A nonce whose hash clears the challenge's threshold divided by
+    /// `margin`.
+    Solved { nonce: u64, hash_hex: String },
+    /// The deadline passed first. Under the window-bound deadline this is an
+    /// expected re-roll — a proof ground past the acceptance window is
+    /// rejected stale (409) no matter how good it is, so the work was
+    /// doomed — not a failure.
+    DeadlineHit { nonce: u64 },
+}
+
 /// Grinds nonces from zero until the leading u64 clears the challenge's
 /// threshold divided by `margin` — the spec's overshoot rule: a proof that
 /// clears `margin`-times the required difficulty earns a proportionally
 /// longer freshness window, which is what makes a slow (debug-profile)
 /// grinder viable. `margin` 1 grinds exactly the quoted difficulty.
-/// Difficulty ~3e3 costs a few thousand Argon2d hashes (~30 s in release).
+/// Difficulty ~9e3 costs a few thousand Argon2d hashes (~20 s in release).
+/// The search gives up at `deadline` with [`GrindOutcome::DeadlineHit`].
 pub fn solve(
     challenge: &Challenge,
     deadline: std::time::Instant,
     margin: u64,
-) -> Result<(u64, String)> {
+) -> Result<GrindOutcome> {
     let threshold = challenge.threshold_u64()?;
     let target = (threshold / margin.max(1)).max(1);
     let mut nonce: u64 = 0;
@@ -170,15 +184,25 @@ pub fn solve(
         );
         let hash = argon2d_hash(&pre)?;
         if leading_u64(&hash) < target {
-            return Ok((nonce, hex::encode(hash)));
+            return Ok(GrindOutcome::Solved {
+                nonce,
+                hash_hex: hex::encode(hash),
+            });
         }
         if std::time::Instant::now() >= deadline {
-            return Err(anyhow!(
-                "faucet PoW grind exceeded its deadline at nonce {nonce}"
-            ));
+            return Ok(GrindOutcome::DeadlineHit { nonce });
         }
         nonce += 1;
     }
+}
+
+/// The grind budget for a challenge: its acceptance window minus a small
+/// submit-latency margin, floored so a degenerate window (default 0 in old
+/// fixtures) still allows a short attempt. A proof ground past the window is
+/// rejected stale no matter how good it is, so the window — not a blanket
+/// deadline — bounds the effort; hitting it re-rolls the challenge.
+pub(crate) fn grind_window_secs(window_seconds: u64) -> u64 {
+    window_seconds.saturating_sub(2).max(10)
 }
 
 /// The four submitted fields of `POST /v3/gas`, all wire-format strings.
@@ -203,6 +227,28 @@ pub enum GasOutcome {
     Rejected { code: String },
 }
 
+/// Dispatches one grind result: `Some` carries the solved proof fields, and
+/// a window-deadline hit logs the re-roll and returns `None` (the caller
+/// takes a fresh challenge). Split out of `request_gas` so the dispatch is
+/// unit-coverable offline while the network loop stays lean.
+fn solved_nonce<E: std::error::Error + Send + Sync + 'static>(
+    outcome: Result<Result<GrindOutcome, anyhow::Error>, E>,
+) -> Result<Option<(u64, String)>> {
+    let ground = outcome.map_err(|e| {
+        eprintln!("faucet: grind task failed: {e}; taking a fresh challenge");
+        e
+    })??;
+    Ok(match ground {
+        GrindOutcome::Solved { nonce, hash_hex } => Some((nonce, hash_hex)),
+        GrindOutcome::DeadlineHit { nonce } => {
+            eprintln!(
+                "faucet: grind exceeded the challenge acceptance window at nonce {nonce}; taking a fresh challenge"
+            );
+            None
+        }
+    })
+}
+
 /// Mints test SUI into `recipient`'s address balance: challenge → grind →
 /// submit, with the spec's retry semantics (bounded attempts, backoff).
 pub async fn request_gas(
@@ -217,11 +263,20 @@ pub async fn request_gas(
             tokio::time::sleep(std::time::Duration::from_secs(15 * attempt as u64)).await;
         }
         let ch = fetch_challenge(faucet, recipient, http).await?;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
+        // The proof is only acceptable inside the challenge's acceptance
+        // window: a grind past it is rejected stale (409), so the window
+        // bounds the effort and a hit re-rolls the challenge.
+        let window = grind_window_secs(ch.window_seconds);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(window);
         let ch2 = ch.clone();
-        let (nonce, hash_hex) = tokio::task::spawn_blocking(move || solve(&ch2, deadline, margin))
-            .await
-            .map_err(|e| anyhow!("poW grind task panicked: {e}"))??;
+        // Both re-roll paths (window-deadline hit, grind task failure) log
+        // inside solved_nonce and land here; the panic path is logged there
+        // too, so an Ok-wrapped Err never silently vanishes.
+        let Ok(Some((nonce, hash_hex))) =
+            solved_nonce(tokio::task::spawn_blocking(move || solve(&ch2, deadline, margin)).await)
+        else {
+            continue;
+        };
         let proof = Proof {
             recipient: normalize_address(recipient)?,
             checkpoint_seq: ch.checkpoint_seq.clone(),
@@ -383,9 +438,158 @@ pub async fn ensure_balance(
     Ok(final_balance)
 }
 
+/// The per-round grind target: the next whole-SUI boundary above the current
+/// balance, never above the run target. Payouts are ~1 SUI, so boundary
+/// rounds converge without overshooting the funding budget.
+fn next_round_target(balance_mist: u64, target_mist: u64) -> u64 {
+    const ONE_SUI_MIST: u64 = 1_000_000_000;
+    target_mist.min((balance_mist / ONE_SUI_MIST + 1) * ONE_SUI_MIST)
+}
+
+/// Drives faucet refill rounds until the balance reaches `min_mist` or the
+/// round budget is spent. A failed round consumes its budget slot but does
+/// not abort the refill: the testnet faucet has drain/overload windows, and
+/// the next round re-reads the balance (a payout that landed late
+/// short-circuits the loop) and grinds a fresh proof. Exhaustion fails loud,
+/// chaining the last round's error so the cause survives the process exit.
+/// `round` receives the round's balance target (first call: `min_mist`, the
+/// plain top-up) and returns the resulting balance.
+pub async fn refill_in_rounds<R, Fut>(min_mist: u64, max_rounds: usize, mut round: R) -> Result<u64>
+where
+    R: FnMut(u64) -> Fut,
+    Fut: std::future::Future<Output = Result<u64>>,
+{
+    let mut balance = 0;
+    let mut last_err = None;
+    match round(min_mist).await {
+        Ok(b) => {
+            balance = b;
+            eprintln!("faucet: round 1/{max_rounds}, balance {balance} MIST");
+        }
+        Err(e) => {
+            eprintln!("faucet: round 1/{max_rounds} failed: {e:#}; budget continues");
+            last_err = Some(e);
+        }
+    }
+    for r in 2..=max_rounds.max(1) {
+        if balance >= min_mist {
+            return Ok(balance);
+        }
+        match round(next_round_target(balance, min_mist)).await {
+            Ok(b) => {
+                balance = b;
+                last_err = None;
+                eprintln!("faucet: round {r}/{max_rounds}, balance {balance} MIST");
+            }
+            Err(e) => {
+                eprintln!("faucet: round {r}/{max_rounds} failed: {e:#}; budget continues");
+                last_err = Some(e);
+            }
+        }
+    }
+    if balance >= min_mist {
+        return Ok(balance);
+    }
+    match last_err {
+        Some(e) => bail!(
+            "balance {balance} still under {min_mist} MIST after {max_rounds} rounds; last round error: {e:#}"
+        ),
+        None => bail!("balance {balance} still under {min_mist} MIST after {max_rounds} rounds"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A failed round consumes the round but not the refill: the next round
+    /// re-reads the balance and grinds fresh (the testnet faucet has drain
+    /// windows; one exhausted attempt set must not kill a refill that still
+    /// has budget left).
+    #[tokio::test]
+    async fn refill_in_rounds_continues_after_a_failed_round() {
+        let mut calls = 0;
+        let balance = refill_in_rounds(2_000_000_000, 3, |_target| {
+            calls += 1;
+            async move {
+                calls += 0;
+                if calls == 1 {
+                    Err(anyhow::anyhow!("faucet did not pay after 3 attempts"))
+                } else {
+                    Ok(2_000_000_000)
+                }
+            }
+        })
+        .await
+        .expect("second round pays");
+        assert_eq!(balance, 2_000_000_000);
+        assert_eq!(calls, 2);
+    }
+
+    /// Budget exhaustion is still a loud failure, and it names the last
+    /// round's error so the cause survives the helper exit.
+    #[tokio::test]
+    async fn refill_in_rounds_surfaces_the_last_round_error_on_exhaustion() {
+        let err = refill_in_rounds(2_000_000_000, 2, |_target| async move {
+            Err(anyhow::anyhow!("faucet refill failed: funds_unavailable"))
+        })
+        .await
+        .expect_err("exhausted budget fails");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("after 2 rounds"), "{msg}");
+        assert!(msg.contains("funds_unavailable"), "{msg}");
+    }
+
+    /// A refill that reaches the target stops grinding: unused rounds cost
+    /// nothing, so the budget can carry slack.
+    #[tokio::test]
+    async fn refill_in_rounds_stops_early_when_the_target_is_met() {
+        let mut calls = 0;
+        let balance = refill_in_rounds(1_000_000_000, 5, |target| {
+            calls += 1;
+            async move { Ok(target.min(1_000_000_000)) }
+        })
+        .await
+        .expect("first round pays to target");
+        assert_eq!(balance, 1_000_000_000);
+        assert_eq!(calls, 1);
+    }
+
+    /// A round that errors while the balance is already above target still
+    /// succeeds: the next round's balance read short-circuits.
+    #[tokio::test]
+    async fn refill_in_rounds_succeeds_when_a_late_payout_lands_above_target() {
+        let mut calls = 0;
+        let balance = refill_in_rounds(1_000_000_000, 3, |target| {
+            calls += 1;
+            async move {
+                if calls == 1 {
+                    Err(anyhow::anyhow!(
+                        "payout did not land: balance 0 still under {target} MIST"
+                    ))
+                } else {
+                    Ok(1_000_000_000)
+                }
+            }
+        })
+        .await
+        .expect("late payout recognized on the next round");
+        assert_eq!(balance, 1_000_000_000);
+    }
+
+    /// The per-round grind target is the next whole-SUI boundary above the
+    /// current balance (never above the run target): payouts are ~1 SUI, so
+    /// boundary-targeted rounds converge without overshoot.
+    #[test]
+    fn next_round_targets_whole_sui_boundaries() {
+        let one = 1_000_000_000_u64;
+        assert_eq!(next_round_target(0, 5 * one), one);
+        assert_eq!(next_round_target(400_000_000, 5 * one), one);
+        assert_eq!(next_round_target(one, 5 * one), 2 * one);
+        // never above the run target
+        assert_eq!(next_round_target(4 * one, 5 * one), 5 * one);
+        assert_eq!(next_round_target(4_600_000_000, 5 * one), 5 * one);
+    }
 
     const VECTORS: &str = include_str!("fixtures/pow-vectors.json");
 
@@ -540,11 +744,47 @@ mod tests {
         assert!(normalize_address("1234").is_err());
     }
 
-    /// Solving a synthetic easy challenge finds a nonce whose leading u64
-    /// clears the threshold and reproduces the submitted hash.
+    /// The grind effort is bounded by the challenge's acceptance window: a
+    /// proof ground past it is rejected stale (409), so the window — not a
+    /// blanket deadline — bounds the work. The floor keeps a degenerate
+    /// window (default 0 in old fixtures) workable; the subtraction is a
+    /// small submit-latency margin.
     #[test]
-    fn solve_clears_the_threshold() {
-        let challenge = Challenge {
+    fn grind_window_is_the_acceptance_window_with_a_floor() {
+        assert_eq!(grind_window_secs(60), 58);
+        assert_eq!(grind_window_secs(107), 105);
+        assert_eq!(
+            grind_window_secs(0),
+            10,
+            "degenerate window takes the floor"
+        );
+        assert_eq!(grind_window_secs(5), 10, "tiny windows take the floor too");
+    }
+
+    /// A grind that runs past its deadline reports DeadlineHit (the caller
+    /// takes a fresh challenge) instead of an error — under the window-bound
+    /// deadline a hit is an expected re-roll, not a failure.
+    #[test]
+    fn solve_reports_a_deadline_hit_instead_of_erroring() {
+        // threshold 1 is effectively unsolvable (leading u64 < 1), so the
+        // search always reaches its (already past) deadline.
+        let mut challenge = easy_challenge();
+        challenge.threshold = "1".into();
+        let outcome = solve(
+            &challenge,
+            std::time::Instant::now() - std::time::Duration::from_secs(1),
+            1,
+        )
+        .expect("the deadline path is not an error");
+        assert!(
+            matches!(outcome, GrindOutcome::DeadlineHit { .. }),
+            "{outcome:?}"
+        );
+    }
+
+    /// The synthetic easy challenge shared by the solve tests.
+    fn easy_challenge() -> Challenge {
+        Challenge {
             version: 1,
             domain: DOMAIN.into(),
             salt: SALT.iter().map(|b| *b as char).collect(),
@@ -566,13 +806,47 @@ mod tests {
             threshold: "9223372036854775808".into(),
             window_seconds: 3600,
             amount_mist: "1000000000".into(),
-        };
-        let (nonce, hash_hex) = solve(
+        }
+    }
+
+    /// The grind dispatch passes a solved proof through.
+    #[test]
+    fn solved_nonce_passes_a_solved_grind_through() {
+        let solved = solved_nonce::<std::io::Error>(Ok(Ok(GrindOutcome::Solved {
+            nonce: 7,
+            hash_hex: "ab".into(),
+        })))
+        .expect("ok");
+        assert_eq!(solved, Some((7, "ab".to_string())));
+    }
+
+    /// A window-deadline hit dispatches to None (fresh challenge), not an
+    /// error, and a grind task panic stays an error.
+    #[test]
+    fn solved_nonce_dispatches_deadline_hits_to_none_and_panics_to_err() {
+        let hit = solved_nonce::<std::io::Error>(Ok(Ok(GrindOutcome::DeadlineHit { nonce: 12 })))
+            .expect("ok");
+        assert_eq!(hit, None);
+        let panicked =
+            solved_nonce::<std::io::Error>(Err(std::io::Error::other("grind task join failed")));
+        assert!(panicked.is_err(), "panics propagate: {panicked:?}");
+    }
+
+    /// Solving a synthetic easy challenge finds a nonce whose leading u64
+    /// clears the threshold and reproduces the submitted hash.
+    #[test]
+    fn solve_clears_the_threshold() {
+        let challenge = easy_challenge();
+        let outcome = solve(
             &challenge,
             std::time::Instant::now() + std::time::Duration::from_secs(120),
             1,
         )
         .expect("solve");
+        let (nonce, hash_hex) = match outcome {
+            GrindOutcome::Solved { nonce, hash_hex } => (nonce, hash_hex),
+            other => panic!("expected a solved grind, got {other:?}"),
+        };
         let hash = argon2d_hash(&preimage(
             &challenge.chain_id,
             1713342,

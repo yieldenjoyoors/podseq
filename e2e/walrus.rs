@@ -145,6 +145,27 @@ pub fn faucet_requests_needed(sui_balance_mist: u64, targets: &FundingTargets) -
     deficit.div_ceil(ONE_SUI_MIST) as u32
 }
 
+/// Slack rounds on top of the faucet-request minimum. The testnet faucet has
+/// drain/overload windows (public operators refill between outages), and a
+/// round whose attempt set exhausts against one consumes budget without
+/// paying — the exact zero-margin failure the 2026-12-08 scheduled run hit
+/// (630 s of grinding, exit 1, budget spent to the round). Unused slack
+/// costs nothing: the refill loop stops as soon as the balance reaches the
+/// target.
+pub const REFILL_SLACK_ROUNDS: u32 = 2;
+
+/// The refill round budget: the theoretical minimum plus slack, applied only
+/// when there is a deficit at all (a funded wallet still refills in zero
+/// rounds — the harness skips the helper entirely).
+pub fn refill_rounds_needed(sui_balance_mist: u64, targets: &FundingTargets) -> u32 {
+    let needed = faucet_requests_needed(sui_balance_mist, targets);
+    if needed == 0 {
+        0
+    } else {
+        needed + REFILL_SLACK_ROUNDS
+    }
+}
+
 /// The `sui.keystore` JSON a fresh wallet key serializes to: a one-entry
 /// array of base64(flag || key), flag 0x00 for ed25519. This is the
 /// `FileBasedKeystore` format the walrus binary reads from `SUI_CONFIG_DIR`.
@@ -484,7 +505,7 @@ pub async fn fund_wallet(
     let before = podseq_sui::settlement::sui_balance(rpc_url, wallet_address)
         .await
         .context("checking the walrus wallet SUI balance")?;
-    let rounds = faucet_requests_needed(before, &targets);
+    let rounds = refill_rounds_needed(before, &targets);
     if rounds > 0 {
         refill_wallet(
             rpc_url,
@@ -569,7 +590,10 @@ fn refill_failure_message(status: &str, stdout: &str, stderr: &str) -> String {
         return msg;
     }
     let start = tail.len().saturating_sub(5);
-    msg.push_str(&format!("\n--- {label} ---\n{}", tail[start..].join("\n")));
+    // Workflow commands drop everything after the first newline, so the tail
+    // rides one line; the full streams stay in the evidence file.
+    msg.push_str(&format!("; {label}: "));
+    msg.push_str(&tail[start..].join("; "));
     msg
 }
 
@@ -655,13 +679,39 @@ mod tests {
             !msg.contains("line 01"),
             "the head is tail-truncated away: {msg}"
         );
-        assert!(msg.lines().count() <= 12, "bounded: {msg}");
+        // Workflow-command annotations drop everything after the first
+        // newline, so the message is single-line by contract (the 2026-12-08
+        // funding failure carried its cause in the dropped tail).
+        assert!(
+            !msg.contains('\n'),
+            "annotation messages are single-line: {msg}"
+        );
     }
 
     #[test]
     fn refill_failure_message_without_stderr_still_names_the_status() {
         let msg = refill_failure_message("exit status: 1", "", "");
         assert!(msg.contains("exit status: 1"), "status: {msg}");
+    }
+
+    /// The refill budget carries slack over the theoretical minimum: the
+    /// faucet has drain/overload windows, and a round consumed by an
+    /// exhausted attempt set must not fail a refill that one more round
+    /// would land. Unused slack costs nothing (the loop stops at target).
+    #[test]
+    fn refill_rounds_needed_carries_slack_over_the_minimum() {
+        let targets = FundingTargets::defaults();
+        let empty = refill_rounds_needed(0, &targets);
+        assert_eq!(
+            empty as u64,
+            u64::from(faucet_requests_needed(0, &targets) + REFILL_SLACK_ROUNDS),
+            "slack rides on the faucet-request minimum"
+        );
+        assert_eq!(
+            refill_rounds_needed(total_target_mist(&targets), &targets),
+            0,
+            "a funded wallet refills in zero rounds"
+        );
     }
 
     #[tokio::test]
