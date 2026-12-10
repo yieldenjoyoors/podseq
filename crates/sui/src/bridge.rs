@@ -107,6 +107,19 @@ impl std::fmt::Debug for BridgeClient {
 }
 
 impl BridgeClient {
+    /// The package id this client's Move calls resolve on.
+    #[must_use]
+    pub fn package(&self) -> Address {
+        self.package
+    }
+
+    /// Repoints the package id this client's Move calls resolve on — the
+    /// active-package pointer follower (see `crate::package_pointer`), so an
+    /// upgraded package is live for releases without a config edit.
+    pub fn set_package(&mut self, id: Address) {
+        self.package = id;
+    }
+
     /// Creates a bridge client from a key file and the on-chain bridge object IDs.
     pub fn new(
         key_path: &Path,

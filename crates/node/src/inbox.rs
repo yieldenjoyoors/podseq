@@ -418,6 +418,90 @@ fn decode_tx_bytes(hex_bytes: &str) -> Result<Vec<u8>, TrackerError> {
         .map_err(|e| TrackerError::Corrupt(format!("invalid hex tx payload: {e}")))
 }
 
+/// The active-package pointer follower: reads the Registry's chain-published
+/// active package id (`settlement::activate_package`, advanced in the
+/// upgrade ceremony's own block) so Move calls repoint without a config edit
+/// per node per upgrade. Present only when `sui.follow_package_pointer` is
+/// on and both the Registry and the ORIGIN package id are configured — the
+/// key type is defined by the origin package, so the derived field id stays
+/// stable across upgrades.
+pub struct PointerFollow {
+    reader: podseq_sui::package_pointer::PackagePointerReader<podseq_sui::inbox::SuiInboxTransport>,
+}
+
+impl PointerFollow {
+    /// Assembles the follower from config; `None` keeps the configured
+    /// package id (follow disabled, or an id missing).
+    #[must_use]
+    pub fn from_config(sui: &SuiConfig) -> Option<Self> {
+        if !sui.follow_package_pointer {
+            return None;
+        }
+        let registry: Address = sui.registry_id.as_deref()?.parse().ok()?;
+        let package: Address = sui.settlement_package_id.as_deref()?.parse().ok()?;
+        Some(Self {
+            reader: podseq_sui::package_pointer::PackagePointerReader::new(
+                podseq_sui::inbox::SuiInboxTransport::new(&sui.rpc_url),
+                registry,
+                package,
+            ),
+        })
+    }
+
+    /// The chain-published active package id, `Ok(None)` while the package
+    /// has never been upgraded.
+    ///
+    /// # Errors
+    ///
+    /// Transport errors from Sui — a follower must never read a partition as
+    /// "no pointer".
+    pub async fn active_package(
+        &self,
+    ) -> Result<Option<sui_sdk_types::Address>, podseq_sui::inbox::InboxError> {
+        self.reader.active_package().await
+    }
+}
+
+/// Reads the pointer and repoints the settlement signer when it names a
+/// different id. Enablement is config-time (a `None` follower never reads);
+/// the same-id no-op lives in [`podseq_sui::Client::set_settlement_package`].
+/// A failed read keeps the current package: a Sui partition must not break
+/// settling, and the next attempt re-reads.
+async fn follow_active_package(
+    sui: &podseq_sui::Client,
+    follow: Option<&PointerFollow>,
+    metrics: &PodseqMetrics,
+) {
+    let Some(follow) = follow else {
+        return;
+    };
+    let Some(current) = sui.settlement_package().await else {
+        return;
+    };
+    match follow.active_package().await {
+        Ok(pointer) => {
+            // The pointer only takes effect through the pure decision, so a
+            // pointer naming the configured id is a no-op.
+            if let Some(id) = podseq_sui::package_pointer::pointer_action(current, pointer, true) {
+                if sui.set_settlement_package(id).await {
+                    warn!(
+                        %id,
+                        "active package pointer advanced; Move calls repoint \
+                         (set sui.settlement_package_id in config to the same id when convenient)"
+                    );
+                    metrics.package_pointer_changes_total.inc();
+                }
+            }
+        }
+        Err(e) => {
+            warn!(
+                error = %e,
+                "active-package pointer read failed; keeping the configured package"
+            );
+        }
+    }
+}
+
 /// Everything the runner needs to drive the inbox integration.
 #[derive(Clone)]
 pub struct InboxIntegration {
@@ -427,6 +511,9 @@ pub struct InboxIntegration {
     /// The operator key for carrier transactions; `None` keeps the
     /// containment behavior for pool-rejected submissions.
     carrier: Option<CarrierSigner>,
+    /// The active-package pointer follower; `None` keeps the configured
+    /// package id (follow disabled or an id missing).
+    pointer_follow: Option<Arc<PointerFollow>>,
 }
 
 impl std::fmt::Debug for InboxIntegration {
@@ -452,7 +539,22 @@ impl InboxIntegration {
             http,
             l2_rpc_url,
             carrier: None,
+            pointer_follow: None,
         }
+    }
+
+    /// Sets the active-package pointer follower.
+    #[must_use]
+    pub fn with_pointer_follow(mut self, follow: PointerFollow) -> Self {
+        self.pointer_follow = Some(Arc::new(follow));
+        self
+    }
+
+    /// The active-package pointer follower, `None` when follow is disabled
+    /// or an id is missing.
+    #[must_use]
+    pub fn pointer_follow(&self) -> Option<&PointerFollow> {
+        self.pointer_follow.as_deref()
     }
 
     /// Sets the operator key that signs carrier transactions for submissions
@@ -478,6 +580,10 @@ impl InboxIntegration {
         };
         let tracker = build_tracker(sui, inbox_id, data_dir, block_time_ms)?;
         let integration = Self::from_parts(Arc::new(tracker), reth_rpc_url.to_string());
+        let integration = match PointerFollow::from_config(sui) {
+            Some(follow) => integration.with_pointer_follow(follow),
+            None => integration,
+        };
         Ok(Some(match carrier {
             Some(carrier) => integration.with_carrier(carrier),
             None => integration,
@@ -1134,6 +1240,15 @@ pub async fn settle_with_gate(
         || wait_inclusion_gate(inbox, height, shutting_down, Duration::from_millis(500)),
         || async {
             let started = std::time::Instant::now();
+            // The chain-published active-package pointer re-read per attempt:
+            // an upgraded package is live for the very next settle, and a
+            // failed read keeps the current package (never pauses settling).
+            follow_active_package(
+                sui,
+                inbox.and_then(InboxIntegration::pointer_follow),
+                metrics,
+            )
+            .await;
             let result = commit_with_inbox(sui, inbox, block, blob_id).await;
             if result.is_ok() {
                 metrics
@@ -2307,6 +2422,63 @@ mod tests {
             integration.is_some(),
             "an inbox id assembles the integration"
         );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn pointer_follow_assembles_only_when_enabled_and_ids_are_set() {
+        // Disabled: never follows, ids or not.
+        let sui = SuiConfig {
+            follow_package_pointer: false,
+            registry_id: Some(format!("0x{}", hex_str(&[0x33; 32]))),
+            settlement_package_id: Some(format!("0x{}", hex_str(&[0x77; 32]))),
+            ..SuiConfig::default()
+        };
+        assert!(PointerFollow::from_config(&sui).is_none());
+
+        // Enabled with both ids: follows.
+        let sui = SuiConfig {
+            follow_package_pointer: true,
+            registry_id: Some(format!("0x{}", hex_str(&[0x33; 32]))),
+            settlement_package_id: Some(format!("0x{}", hex_str(&[0x77; 32]))),
+            ..SuiConfig::default()
+        };
+        assert!(PointerFollow::from_config(&sui).is_some());
+
+        // Missing registry id: no follower (the pointer read is unreachable).
+        let sui = SuiConfig {
+            follow_package_pointer: true,
+            registry_id: None,
+            settlement_package_id: Some(format!("0x{}", hex_str(&[0x77; 32]))),
+            ..SuiConfig::default()
+        };
+        assert!(PointerFollow::from_config(&sui).is_none());
+
+        // Missing package id: no follower — the field key TYPE is defined by
+        // the origin package, so the derived id would be underivable.
+        let sui = SuiConfig {
+            follow_package_pointer: true,
+            registry_id: Some(format!("0x{}", hex_str(&[0x33; 32]))),
+            settlement_package_id: None,
+            ..SuiConfig::default()
+        };
+        assert!(PointerFollow::from_config(&sui).is_none());
+    }
+
+    #[test]
+    fn from_config_attaches_the_pointer_follower() {
+        let dir = tmp_dir();
+        let sui = SuiConfig {
+            inbox_id: Some(format!("0x{}", hex_str(&[0x11; 32]))),
+            registry_id: Some(format!("0x{}", hex_str(&[0x33; 32]))),
+            settlement_package_id: Some(format!("0x{}", hex_str(&[0x77; 32]))),
+            ..SuiConfig::default()
+        };
+        let integration =
+            InboxIntegration::from_config(&sui, "http://localhost:8545", &dir, 1_000, None)
+                .unwrap()
+                .unwrap();
+        assert!(integration.pointer_follow().is_some());
         std::fs::remove_dir_all(&dir).ok();
     }
 

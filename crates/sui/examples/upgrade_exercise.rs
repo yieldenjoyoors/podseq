@@ -594,6 +594,29 @@ async fn phase_verify(
     })
     .await?;
 
+    // Live validation of the active-package pointer: the upgrade ceremony
+    // records the new id on the Registry in its own block, and the read
+    // model derives the dynamic-field id from the ORIGIN package. The
+    // pointer must name exactly the id the Upgrade command produced — this
+    // is what follower nodes repoint to without a config edit.
+    let pointer = podseq_sui::package_pointer::PackagePointerReader::new(
+        podseq_sui::inbox::SuiInboxTransport::new(rpc_url),
+        registry,
+        state
+            .package_id
+            .parse()
+            .context("parsing origin package id")?,
+    )
+    .active_package()
+    .await
+    .context("reading the active-package pointer")?
+    .context("the upgrade ceremony recorded no active-package pointer")?;
+    anyhow::ensure!(
+        pointer == upgraded_addr,
+        "active-package pointer {pointer} does not name the upgraded package {upgraded_addr}"
+    );
+    println!("active-package pointer matches the upgraded id: {pointer}");
+
     // Control: a function that exists nowhere must abort — the probe above
     // is only evidence if failures are detectable. Built without simulation
     // so the failure is the chain's, not the builder's dry run.

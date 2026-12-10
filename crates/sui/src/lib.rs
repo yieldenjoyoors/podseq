@@ -8,6 +8,7 @@ pub mod deadline;
 pub mod exit_queue;
 pub mod gas;
 pub mod inbox;
+pub mod package_pointer;
 pub mod peers;
 pub mod rotation;
 pub mod settlement;
@@ -164,6 +165,30 @@ impl Client {
     /// watcher's in-place key swap. `None` without a settlement signer.
     pub fn settlement_handle(&self) -> Option<Arc<Mutex<SettlementSigner>>> {
         self.settlement.clone()
+    }
+
+    /// The package id the settlement signer's Move calls resolve on, or
+    /// `None` without a signer.
+    pub async fn settlement_package(&self) -> Option<sui_sdk_types::Address> {
+        let settlement = self.settlement.as_ref()?;
+        let guard = settlement.lock().await;
+        Some(guard.package())
+    }
+
+    /// Repoints the settlement signer's package id — the active-package
+    /// pointer follower (see [`crate::package_pointer`]), visible across
+    /// client clones like the rotation key swap. Returns whether the id
+    /// changed.
+    pub async fn set_settlement_package(&self, id: sui_sdk_types::Address) -> bool {
+        let Some(settlement) = self.settlement.as_ref() else {
+            return false;
+        };
+        let mut guard = settlement.lock().await;
+        if guard.package() == id {
+            return false;
+        }
+        guard.set_package(id);
+        true
     }
 
     /// Returns the shared address-snapshot handle (see [`Self::settlement_sender`]).
@@ -489,6 +514,41 @@ mod tests {
             new_sender
         );
         assert_eq!(clone.settlement_sender(), Some(new_sender));
+    }
+
+    #[tokio::test]
+    async fn package_repoint_is_visible_across_client_clones() {
+        // The pointer follower swaps the settlement signer's package id;
+        // clones must observe the repoint without rebuilds, like the
+        // rotation key swap.
+        let signer = SettlementSigner::new(
+            &temp_key("pointer"),
+            "0x2",
+            "0x3",
+            "0x4",
+            "0x5",
+            "http://localhost:9000",
+        )
+        .unwrap();
+        let client = Client::new(Config::default())
+            .unwrap()
+            .with_settlement(signer);
+        let clone = client.clone();
+
+        let origin: sui_sdk_types::Address = "0x2".parse().unwrap();
+        let upgraded: sui_sdk_types::Address = "0x2222".parse().unwrap();
+        assert_eq!(client.settlement_package().await, Some(origin));
+
+        assert!(client.set_settlement_package(upgraded).await);
+        // The same id again is a no-op (a re-activated ceremony must not
+        // count as a change).
+        assert!(!client.set_settlement_package(upgraded).await);
+        assert_eq!(clone.settlement_package().await, Some(upgraded));
+
+        // No signer: nothing to read or repoint.
+        let bare = Client::new(Config::default()).unwrap();
+        assert_eq!(bare.settlement_package().await, None);
+        assert!(!bare.set_settlement_package(upgraded).await);
     }
 
     #[test]

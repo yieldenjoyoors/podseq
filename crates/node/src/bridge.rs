@@ -38,6 +38,7 @@ use tokio::sync::{Mutex, OnceCell};
 use tracing::{debug, info, warn};
 
 use crate::config::{BridgeConfig, Config};
+use crate::inbox::PointerFollow;
 
 /// Fixed genesis predeploy address of the L2 `BridgeFactory` contract.
 pub const BRIDGE_FACTORY_ADDRESS_HEX: &str = "0x4200000000000000000000000000000000000010";
@@ -164,6 +165,9 @@ pub struct BridgeRelayer {
     cursors: Arc<Mutex<Cursors>>,
     cursors_path: PathBuf,
     metrics: Arc<crate::metrics::PodseqMetrics>,
+    /// The active-package pointer follower; `None` keeps the configured
+    /// package id (follow disabled or an id missing).
+    pointer_follow: Option<PointerFollow>,
 }
 
 impl std::fmt::Debug for BridgeRelayer {
@@ -194,6 +198,7 @@ impl BridgeRelayer {
         l2_rpc: &str,
         data_dir: &Path,
         metrics: Arc<crate::metrics::PodseqMetrics>,
+        pointer_follow: Option<PointerFollow>,
     ) -> Result<Self> {
         let factory: Address = BRIDGE_FACTORY_ADDRESS_HEX
             .parse()
@@ -260,6 +265,7 @@ impl BridgeRelayer {
             cursors: Arc::new(Mutex::new(cursors)),
             cursors_path,
             metrics,
+            pointer_follow,
         })
     }
 
@@ -291,11 +297,44 @@ impl BridgeRelayer {
             if let Err(e) = self.relay_deposits(&self.http).await {
                 warn!(error = %e, "bridge: deposit relay pass failed");
             }
+            self.follow_active_package().await;
             if let Err(e) = self.relay_withdrawals(&self.http).await {
                 warn!(error = %e, "bridge: withdrawal relay pass failed");
             }
 
             tokio::time::sleep(self.poll_interval).await;
+        }
+    }
+
+    /// Reads the chain-published active-package pointer and repoints the
+    /// bridge client when it names a different id, so an upgraded package is
+    /// live for releases without a config edit. A failed read keeps the
+    /// current package; the next pass re-reads.
+    async fn follow_active_package(&self) {
+        let Some(follow) = self.pointer_follow.as_ref() else {
+            return;
+        };
+        let pointer = match follow.active_package().await {
+            Ok(pointer) => pointer,
+            Err(e) => {
+                warn!(
+                    error = %e,
+                    "active-package pointer read failed; keeping the configured package"
+                );
+                return;
+            }
+        };
+        let mut client = self.sui_bridge.lock().await;
+        if let Some(id) =
+            podseq_sui::package_pointer::pointer_action(client.package(), pointer, true)
+        {
+            client.set_package(id);
+            warn!(
+                %id,
+                "active package pointer advanced; bridge releases repoint \
+                 (set sui.settlement_package_id in config to the same id when convenient)"
+            );
+            self.metrics.package_pointer_changes_total.inc();
         }
     }
 
@@ -1375,6 +1414,7 @@ async fn setup_relayer(
         &config.reth.rpc_url,
         &config.data_dir,
         Arc::clone(metrics),
+        crate::inbox::PointerFollow::from_config(&config.sui),
     )
     .await
     .inspect(|relayer| {

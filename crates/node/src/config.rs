@@ -184,6 +184,14 @@ pub struct SuiConfig {
     /// and finalizing past it would launder the divergence.
     #[serde(default = "default_true")]
     pub verify_state_roots: bool,
+    /// Follows the Registry's chain-published active-package pointer
+    /// (`settlement::activate_package`, advanced in the upgrade ceremony's
+    /// own block): Move calls repoint to the recorded id without a config
+    /// edit per node per upgrade. On by default; the configured
+    /// `settlement_package_id` stays the ORIGIN id forever. Pin off to keep
+    /// the configured id regardless of the pointer.
+    #[serde(default = "default_true")]
+    pub follow_package_pointer: bool,
     /// Path to the funded reserve key (suiprivkey) that tops up the
     /// settlement key's gas. Unset keeps the balance gauges but never moves
     /// coins.
@@ -238,6 +246,7 @@ impl Default for SuiConfig {
             rotation_key_path: None,
             commit_state_roots: true,
             verify_state_roots: true,
+            follow_package_pointer: true,
             reserve_key_path: None,
             gas_min_balance_mist: default_gas_min_balance(),
             gas_topup_amount_mist: default_gas_topup_amount(),
@@ -615,6 +624,18 @@ key_path = "sequencer.key"
         assert_eq!(config.walrus.epochs, 5);
         assert_eq!(config.sui.settlement_package_id.as_deref(), Some("0xabc"));
         assert_eq!(config.signer.key_path, Some(PathBuf::from("sequencer.key")));
+    }
+
+    #[test]
+    fn sui_follow_package_pointer_defaults_on_and_pins_off() {
+        let config = Config::parse_str("[reth]\njwt_path = \"jwt.hex\"\n").unwrap();
+        assert!(config.sui.follow_package_pointer);
+
+        let config = Config::parse_str(
+            "[reth]\njwt_path = \"jwt.hex\"\n\n[sui]\nfollow_package_pointer = false\n",
+        )
+        .unwrap();
+        assert!(!config.sui.follow_package_pointer);
     }
 
     #[test]

@@ -81,6 +81,9 @@ pub struct PodseqMetrics {
     pub inbox_carriers_total: Counter,
     /// Settle attempts the contract refused with a Move abort (any class).
     pub settlement_abort: Counter,
+    /// Times the settlement/bridge package id was repointed to the
+    /// Registry's chain-published active-package pointer.
+    pub package_pointer_changes_total: Counter,
     /// JSON-RPC requests forwarded by the RPC proxy to the upstream.
     pub rpc_proxy_requests_total: Counter,
     /// JSON-RPC requests rejected by the RPC proxy's rate limit (HTTP 429).
@@ -257,6 +260,13 @@ impl PodseqMetrics {
             settlement_abort.clone(),
         );
 
+        let package_pointer_changes_total = Counter::default();
+        registry.register(
+            "podseq_package_pointer_changes",
+            "Times the package id was repointed to the chain-published active-package pointer",
+            package_pointer_changes_total.clone(),
+        );
+
         let rpc_proxy_requests_total = Counter::default();
         registry.register(
             "podseq_rpc_proxy_requests",
@@ -303,6 +313,7 @@ impl PodseqMetrics {
             inbox_submit_failures_total,
             inbox_carriers_total,
             settlement_abort,
+            package_pointer_changes_total,
             rpc_proxy_requests_total,
             rpc_proxy_limited_total,
             rpc_proxy_request_duration,
@@ -484,6 +495,18 @@ mod tests {
         encode(&mut buffer, &m.registry).unwrap();
         assert!(buffer.contains("# TYPE podseq_settlement_abort counter"));
         assert!(buffer.contains("podseq_settlement_abort_total 1"));
+    }
+
+    #[test]
+    fn package_pointer_changes_instrument_is_registered() {
+        let m = PodseqMetrics::new();
+
+        m.package_pointer_changes_total.inc();
+
+        let mut buffer = String::new();
+        encode(&mut buffer, &m.registry).unwrap();
+        assert!(buffer.contains("# TYPE podseq_package_pointer_changes counter"));
+        assert!(buffer.contains("podseq_package_pointer_changes_total 1"));
     }
 
     #[test]

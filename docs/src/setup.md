@@ -85,6 +85,9 @@ aggregator_url = "https://aggregator.walrus-testnet.walrus.space"
 [sui]
 rpc_url = "https://fullnode.testnet.sui.io:443"
 # settlement_package_id is only needed by the sequencer (for committing blocks).
+# It stays the ORIGIN package id forever: after an upgrade the Registry's
+# chain-published pointer tells callers the active id (see
+# sui.follow_package_pointer, on by default).
 
 [p2p]
 key_path = "p2p.key"

@@ -429,6 +429,64 @@ impl Settlement {
         );
     }
 
+    /// Records the command half of an upgrade ceremony into `builder`:
+    /// authorize (OpsCap-gated, from the entombed cap) → the framework
+    /// `Upgrade` → commit → [`activate_package`]. The upgrade command's two
+    /// outputs are consumed in-block — the receipt finalizes the cap, and the
+    /// new package id is what the Registry's active-package pointer records —
+    /// so the pointer can never name a package the transaction did not
+    /// install, and an upgraded package is live for followers the moment the
+    /// block lands.
+    fn append_upgrade_commands(
+        builder: &mut TransactionBuilder,
+        package: Address,
+        registry: Address,
+        ops_cap: Address,
+        build: &MoveBuild,
+        policy: u8,
+    ) {
+        let registry_arg = builder.object(ObjectInput::new(registry));
+        let ops_arg = builder.object(ObjectInput::new(ops_cap));
+        let policy_arg = builder.pure(&policy);
+        let digest_arg = builder.pure(&build.digest);
+        let ticket = builder.move_call(
+            Function::new(
+                package,
+                Identifier::new("settlement").expect("static name"),
+                Identifier::new("authorize_package_upgrade").expect("static name"),
+            ),
+            vec![registry_arg, ops_arg, policy_arg, digest_arg],
+        );
+        // The Upgrade command outputs (receipt, new package id); both are
+        // consumed by the two Move calls that follow.
+        let mut upgrade_outputs = builder
+            .upgrade(
+                build.modules.clone(),
+                build.dependencies.clone(),
+                package,
+                ticket,
+            )
+            .to_nested(2);
+        let receipt = upgrade_outputs.remove(0);
+        let new_package_id = upgrade_outputs.remove(0);
+        builder.move_call(
+            Function::new(
+                package,
+                Identifier::new("settlement").expect("static name"),
+                Identifier::new("commit_package_upgrade").expect("static name"),
+            ),
+            vec![registry_arg, ops_arg, receipt],
+        );
+        builder.move_call(
+            Function::new(
+                package,
+                Identifier::new("settlement").expect("static name"),
+                Identifier::new("activate_package").expect("static name"),
+            ),
+            vec![registry_arg, ops_arg, new_package_id],
+        );
+    }
+
     /// Builds the settle transaction for `header` + `blob` with the given
     /// inbox cursor.
     ///
@@ -481,6 +539,19 @@ impl Settlement {
             .build(&mut rpc)
             .await
             .map_err(|e| SettlementError::Build(e.to_string()))
+    }
+
+    /// The package id this signer's Move calls resolve on.
+    #[must_use]
+    pub fn package(&self) -> Address {
+        self.package
+    }
+
+    /// Repoints the package id this signer's Move calls resolve on — the
+    /// active-package pointer follower (see `crate::package_pointer`), so an
+    /// upgraded package is live for this signer without a config edit.
+    pub fn set_package(&mut self, id: Address) {
+        self.package = id;
     }
 
     /// Publishes the settlement package and returns the created object IDs.
@@ -920,29 +991,7 @@ pub async fn upgrade_package(
     let ops_cap = parse_address(ops_cap_id, "ops cap id")?;
 
     let mut builder = TransactionBuilder::new();
-    let registry_arg = builder.object(ObjectInput::new(registry));
-    let ops_arg = builder.object(ObjectInput::new(ops_cap));
-    let policy_arg = builder.pure(&policy);
-    let digest_arg = builder.pure(&build.digest);
-    let ticket = builder.move_call(
-        Function::new(
-            package,
-            Identifier::new("settlement").map_err(|e| SettlementError::Parse(e.to_string()))?,
-            Identifier::new("authorize_package_upgrade")
-                .map_err(|e| SettlementError::Parse(e.to_string()))?,
-        ),
-        vec![registry_arg, ops_arg, policy_arg, digest_arg],
-    );
-    let receipt = builder.upgrade(build.modules, build.dependencies, package, ticket);
-    builder.move_call(
-        Function::new(
-            package,
-            Identifier::new("settlement").map_err(|e| SettlementError::Parse(e.to_string()))?,
-            Identifier::new("commit_package_upgrade")
-                .map_err(|e| SettlementError::Parse(e.to_string()))?,
-        ),
-        vec![registry_arg, ops_arg, receipt],
-    );
+    Settlement::append_upgrade_commands(&mut builder, package, registry, ops_cap, &build, policy);
     builder.set_sender(sender);
     let tx = builder
         .build(&mut rpc)
@@ -1378,6 +1427,100 @@ mod tests {
     use sui_rpc::proto::sui::rpc::v2::MoveAbort;
     use sui_rpc::proto::sui::rpc::v2::MoveLocation;
     use sui_rpc::proto::sui::rpc::v2::TransactionEffects;
+    use sui_sdk_types::{Argument, Command, Digest};
+    use sui_transaction_builder::ObjectInput as TestObjectInput;
+
+    #[test]
+    fn upgrade_ptb_advances_the_package_pointer_in_the_same_block() {
+        let package = Address::new([0x44; 32]);
+        let registry = Address::new([0x33; 32]);
+        let ops_cap = Address::new([0x55; 32]);
+        let build = MoveBuild {
+            modules: vec![vec![1, 2, 3]],
+            dependencies: vec![Address::new([0x02; 32])],
+            digest: vec![0xAB; 32],
+        };
+
+        let mut builder = TransactionBuilder::new();
+        // Complete object pins so `try_build` succeeds offline; the helper's
+        // `ObjectInput::new` calls dedupe onto these by id.
+        builder.object(TestObjectInput::owned(registry, 1, Digest::new([0x96; 32])));
+        builder.object(TestObjectInput::owned(ops_cap, 1, Digest::new([0x95; 32])));
+        builder.set_sender(Address::new([0x99; 32]));
+        builder.add_gas_objects(vec![TestObjectInput::owned(
+            Address::new([0x98; 32]),
+            1,
+            Digest::new([0x97; 32]),
+        )]);
+        builder.set_gas_budget(50_000_000);
+        builder.set_gas_price(1_000);
+        Settlement::append_upgrade_commands(
+            &mut builder,
+            package,
+            registry,
+            ops_cap,
+            &build,
+            UPGRADE_POLICY_ADDITIVE,
+        );
+        let tx = builder.try_build().expect("offline build");
+
+        let sui_sdk_types::ProgrammableTransaction { commands, .. } = match &tx.kind {
+            sui_sdk_types::TransactionKind::ProgrammableTransaction(p) => p,
+            other => panic!("expected a programmable transaction, got {other:?}"),
+        };
+        assert_eq!(
+            commands.len(),
+            4,
+            "authorize + Upgrade + commit + activate — the pointer advances in the same block"
+        );
+
+        // Command 0 authorizes from the entombed cap under steering custody.
+        let auth = match &commands[0] {
+            Command::MoveCall(call) => call,
+            other => panic!("expected authorize MoveCall first, got {other:?}"),
+        };
+        assert_eq!(auth.function.as_str(), "authorize_package_upgrade");
+        assert_eq!(auth.arguments.len(), 4, "registry + ops + policy + digest");
+
+        // Command 1 is the framework Upgrade against the ORIGIN package.
+        let sui_sdk_types::Upgrade {
+            modules,
+            dependencies,
+            package: upgraded,
+            ..
+        } = match &commands[1] {
+            Command::Upgrade(u) => u,
+            other => panic!("expected Upgrade second, got {other:?}"),
+        };
+        assert_eq!(modules, &build.modules);
+        assert_eq!(dependencies, &build.dependencies);
+        assert_eq!(*upgraded, package, "the upgrade targets the origin id");
+
+        // The commit consumes NestedResult(1, 0) — the receipt output.
+        let commit = match &commands[2] {
+            Command::MoveCall(call) => call,
+            other => panic!("expected commit MoveCall third, got {other:?}"),
+        };
+        assert_eq!(commit.function.as_str(), "commit_package_upgrade");
+        assert_eq!(
+            commit.arguments[2],
+            Argument::NestedResult(1, 0),
+            "the upgrade command's receipt output"
+        );
+
+        // The pointer records NestedResult(1, 1) — the new package id output:
+        // it cannot name a package this transaction did not install.
+        let activate = match &commands[3] {
+            Command::MoveCall(call) => call,
+            other => panic!("expected activate MoveCall fourth, got {other:?}"),
+        };
+        assert_eq!(activate.function.as_str(), "activate_package");
+        assert_eq!(
+            activate.arguments[2],
+            Argument::NestedResult(1, 1),
+            "the upgrade command's new-package-id output"
+        );
+    }
 
     #[test]
     fn upgrade_policy_constants_match_the_framework() {

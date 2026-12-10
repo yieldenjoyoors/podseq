@@ -231,6 +231,7 @@ programmable transaction block, so the two rotations cannot drift apart.
 | `entomb_upgrade_cap(cap, registry, ops)`                                        | `OpsCap` holder | cap bound to this object; rotation state live; slot empty (`E_UPGRADE_CAP_PRESENT`) — moves the package's `UpgradeCap` under steering custody (see upgrade custody) |
 | `authorize_package_upgrade(registry, ops, policy, digest)`                      | `OpsCap` holder | cap bound to this object; slot present (`E_NO_UPGRADE_CAP`) — issues the framework upgrade ticket; the ticket/receipt hot potatoes make the upgrade one atomic PTB |
 | `commit_package_upgrade(registry, ops, receipt)`                                | `OpsCap` holder | consumes the upgrade receipt, finalizing the upgrade on the entombed cap |
+| `activate_package(registry, ops, id)`                                            | `OpsCap` holder | records `id` as the active package in a Registry dynamic field (`PackageActivated` event) — composed in the upgrade ceremony's own block with the `Upgrade` command's new-id output, so the pointer cannot name a package that block did not install |
 | `restrict_package_upgrades(registry, ops, policy)`                              | `OpsCap` holder | only the framework `additive`/`dep_only` tiers (`E_TOO_PERMISSIVE` otherwise); the framework rejects any loosening |
 | `request_window_change(registry, inbox, clock, new_window_ms, delay_ms, ops)`  | `OpsCap` holder | cap bound to this object; window within `[1 min, 1 h]`; a widening waits out `delay_ms` (10 min–7 d) before it applies, a narrowing lands in the same transaction (see force inclusion) |
 | `cancel_window_change(registry, inbox, ops)`                                    | `OpsCap` holder | drops a staged widening before its timelock elapses |
@@ -441,6 +442,40 @@ running `podseq_sui::settlement::entomb_upgrade_cap`, signed by whichever wallet
 still holds the raw cap plus the Registry's `OpsCap`. Until that runs, the raw cap
 still spends upgrades — the same exposure every Sui deployment has by default.
 
+### Upgrade continuity: the chain-published active package id
+
+Move calls do not route from the original package id to later versions, so an
+upgrade moves the address every caller must resolve — previously by hand-editing
+each node's config (the live upgrade exercise's first finding). The upgrade
+ceremony now records it on chain: its PTB is
+`authorize → Upgrade → commit_package_upgrade → activate_package`, where the
+`activate_package` command receives the `Upgrade` command's new-package-id
+output as its argument. The pointer therefore cannot name a package the same
+transaction did not install, and an upgraded package is live for followers the
+moment the block lands. The pointer lives in a Registry dynamic field keyed by
+`settlement::PackageKey`; the key type is defined by the ORIGIN package and
+survives upgrades untouched, so a reader's derived field id is stable.
+`settlement::active_package` returns `none` while the package has never been
+upgraded — the configured origin id is active.
+
+Consumers follow the pointer instead of editing config:
+
+- The sequencer's settle path re-reads it per settle attempt and repoints the
+  settlement signer in place (visible across client clones, like the rotation
+  key swap); the bridge relayer re-reads it per relay pass and repoints the
+  bridge client the same way. A failed read keeps the current package — a Sui
+  partition never pauses settling — and the next attempt re-reads.
+- `sui.follow_package_pointer` (default on) disables the follower; the
+  configured `sui.settlement_package_id` stays the ORIGIN id forever either
+  way, and `podseq_package_pointer_changes_total` counts every repoint.
+- Full nodes need no handling: they derive dynamic-field ids from object ids
+  (unchanged) and never call the package's functions. The trust note: the
+  pointer is `OpsCap`-gated — the same steering custody that performs the
+  upgrade, which could do strictly more damage by upgrading the package itself —
+  so following it adds no new trust. And the full-node verification stack
+  (state-root anchors, block integrity gate) is pointer-independent: settles
+  from anything but the real protocol still fail those checks.
+
 ## Residual risks and follow-ups
 
 - **Pre-claim compromise of the current key** can cancel a pending rotation but
@@ -576,7 +611,9 @@ to the run — and a post-upgrade settle plus probe call
 (`crates/sui/examples/upgrade_exercise.rs`; digests in the run's
 `upgrade_exercise_state.gas.csv`). Package `0x7453…665c` → `0xfbc4…0d4c` in one
 PTB, `authorize → Upgrade → commit`, steered by the Registry's `OpsCap` against
-the entombed cap.
+the entombed cap. (The config-repoint finding this run pinned is since closed:
+the ceremony records the active id on the Registry and nodes follow it — see
+upgrade continuity above.)
 
 Three findings the live run pinned:
 

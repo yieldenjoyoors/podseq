@@ -626,6 +626,122 @@ module podseq::settlement {
         }
     }
 
+    /// Key for the active-package dynamic field on the [`Registry`].
+    ///
+    /// Move calls do not route from the original package id to later
+    /// versions, so after an upgrade every caller must resolve the new id —
+    /// previously by hand-editing each node's config. The pointer records it
+    /// on chain: `none` (the field absent) means the package has never been
+    /// upgraded and the configured origin id is active. The key TYPE is
+    /// defined by the origin package and survives upgrades untouched, so a
+    /// reader's derived field id stays stable across versions.
+    public struct PackageKey has copy, drop, store {}
+
+    /// Emitted when the active package id advances.
+    public struct PackageActivated has copy, drop {
+        /// The new active package id.
+        id: address,
+    }
+
+    /// Publishes `id` as the active package version callers resolve.
+    ///
+    /// Steering authority only (`OpsCap`-gated): moving the pointer
+    /// redirects every following node's Move calls, the same custody that
+    /// performs the upgrade itself. Production callers compose this in the
+    /// same programmable transaction block as the upgrade ceremony, with the
+    /// framework `Upgrade` command's new-package-id output as the argument —
+    /// the pointer cannot name a package the authority did not install.
+    /// Re-writing the same id is allowed and emits again: re-running the
+    /// ceremony is a no-op at the pointer, not a hazard.
+    public fun activate_package(registry: &mut Registry, ops: &rotation::OpsCap, id: address) {
+        rotation::assert_ops_cap(&registry.id, ops);
+        if (df::exists<PackageKey>(&registry.id, PackageKey {})) {
+            *df::borrow_mut<PackageKey, address>(&mut registry.id, PackageKey {}) = id;
+        } else {
+            df::add(&mut registry.id, PackageKey {}, id);
+        };
+        event::emit(PackageActivated { id });
+    }
+
+    /// The active package id callers resolve, `none` while the package has
+    /// never been upgraded (the configured origin id is active). The read is
+    /// stable: the pointer only moves through [`activate_package`].
+    public fun active_package(registry: &Registry): option::Option<address> {
+        if (df::exists<PackageKey>(&registry.id, PackageKey {})) {
+            option::some(*df::borrow<PackageKey, address>(&registry.id, PackageKey {}))
+        } else {
+            option::none()
+        }
+    }
+
+    /// Returns the [`PackageKey`] for indexers and test teardown to name the
+    /// dynamic-field entry; production reads go through [`active_package`].
+    public fun package_key(): PackageKey {
+        PackageKey {}
+    }
+
+    // ---------- tests: active package pointer ----------
+
+    #[test]
+    fun active_package_is_none_then_names_each_activated_id() {
+        let mut ctx = ctx_for(ALICE, 91);
+        let mut registry = rotated_registry_for_testing(&mut ctx);
+        let ops = ops_cap_for_testing(&registry, &mut ctx);
+
+        // No upgrade ever recorded: the configured origin id is active.
+        assert!(option::is_none(&active_package(&registry)));
+
+        activate_package(&mut registry, &ops, @0xC1);
+        let first = active_package(&registry);
+        assert!(option::is_some(&first) && *option::borrow(&first) == @0xC1);
+
+        // The pointer advances in place; it never accumulates history.
+        activate_package(&mut registry, &ops, @0xC2);
+        let second = active_package(&registry);
+        assert!(option::is_some(&second) && *option::borrow(&second) == @0xC2);
+
+        rotation::retire_ops_cap(ops);
+        destroy_rotation_for_testing(&mut registry);
+        destroy_registry(registry);
+    }
+
+    #[test, expected_failure(abort_code = E_OPS_MISMATCH_FOR_TEST, location = rotation)]
+    fun activate_package_rejects_a_foreign_ops_cap() {
+        let mut ctx_a = ctx_for(ALICE, 92);
+        let mut registry = rotated_registry_for_testing(&mut ctx_a);
+        let mut foreign = rotated_registry_for_testing(&mut ctx_a);
+        let foreign_ops = ops_cap_for_testing(&foreign, &mut ctx_a);
+
+        // The pointer redirects every following node's calls; the same
+        // steering custody that performs the upgrade moves it. The teardown
+        // below is unreachable — it exists so the ownership linearity check
+        // typechecks.
+        activate_package(&mut registry, &foreign_ops, @0xC1);
+
+        rotation::retire_ops_cap(foreign_ops);
+        destroy_rotation_for_testing(&mut foreign);
+        destroy_registry(foreign);
+        destroy_rotation_for_testing(&mut registry);
+        destroy_registry(registry);
+    }
+
+    #[test]
+    fun package_key_names_the_dynamic_field_for_teardown() {
+        let mut ctx = ctx_for(ALICE, 93);
+        let mut registry = rotated_registry_for_testing(&mut ctx);
+        let ops = ops_cap_for_testing(&registry, &mut ctx);
+
+        assert!(!df::exists<PackageKey>(&registry.id, package_key()));
+        activate_package(&mut registry, &ops, @0xC3);
+        assert!(df::exists<PackageKey>(&registry.id, package_key()));
+
+        // destroy_registry removes the pointer field (every teardown here
+        // exercises it — a leftover dynamic field fails `id.delete()`).
+        rotation::retire_ops_cap(ops);
+        destroy_rotation_for_testing(&mut registry);
+        destroy_registry(registry);
+    }
+
     // ---------- tests ----------
 
     /// Mirrors `inbox::E_DEADLINE_EXCEEDED`; constants are module-private.
@@ -658,6 +774,9 @@ module podseq::settlement {
                 let _ = df::remove<StateRootKey, vector<u8>>(&mut id, StateRootKey { height });
             };
             height = height - 1;
+        };
+        if (df::exists<PackageKey>(&id, PackageKey {})) {
+            let _ = df::remove<PackageKey, address>(&mut id, PackageKey {});
         };
         table::destroy_empty(commitments);
         id.delete();
