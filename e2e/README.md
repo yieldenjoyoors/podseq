@@ -99,6 +99,22 @@ The targets live in `e2e/walrus.rs::FundingTargets` (2 WAL + a 1 SUI gas
 floor + 2 materialized 3-SUI top-up coins per run, 9 faucet rounds); the WAL
 target must stay at or above the daemon's `--wal-refill-amount` (2 WAL).
 
+### Operator-key run budget
+
+The funded settlement key (`SUI_SIGNER_KEY` / `sui.key`) is refilled to a
+measured run budget before the stack starts
+(`e2e/run_budget.rs::operator_run_budget_mist`, 6 SUI today): the auto-deploy
+publish alone budgets 1.254 SUI on current testnet (observed 2026-12-10: the
+node retried `insufficient SUI balance .. required budget 1254862400` for
+15 minutes because the key sat at 0.287 SUI under the old 0.1 SUI
+threshold), a ~17-minute course adds ~500 settles at 4.55M MIST each, and
+the drill legs (relay deposit/withdraw, forced-tx submit, window narrow,
+exit request/redeem/skip) measure ~0.02 SUI — times a 1.5x margin, rounded
+up to whole SUI because the faucet pays 1 SUI units. The refill passes the
+derived round budget to the helper (`--max-rounds`), so a multi-SUI deficit
+closes in one preflight instead of starving mid-course; the run's start
+balance and budget are printed for the CI log.
+
 Build the refill helper before running locally:
 `cargo build --release -p podseq-e2e --bin faucet-refill`.
 

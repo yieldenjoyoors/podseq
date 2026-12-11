@@ -30,6 +30,7 @@ use podseq_e2e::eth::{
     eth_balance_of, eth_call_address, eth_call_bool, eth_chain_id, eth_gas_price,
     eth_get_transaction_count, rpc_call,
 };
+use podseq_e2e::run_budget;
 use podseq_e2e::{
     require_docker, sui_signer_key as sui_signer_key_str, FullStack, BRIDGE_FACTORY,
     BRIDGE_TOKEN_PREDEPLOY, CARRIER_PREDEPLOY, GENESIS_ADDRESS, GENESIS_PKEY,
@@ -60,9 +61,10 @@ const BRIDGE_AMOUNT: u64 = 10_000_000;
 async fn full_stack_produces_settles_and_serves_blobs() -> Result<()> {
     require_docker();
 
-    // Preflight: settlement auto-deploy costs ~0.03 SUI per run. The funded key
-    // drains over time; bail early with an actionable message instead of waiting
-    // 10 minutes for the deploy to time out.
+    // Preflight: one run costs the measured course in `podseq_e2e::run_budget`
+    // (the deploy publish alone budgets 1.254 SUI). The funded key drains
+    // across runs; refill to the run budget up front instead of starving the
+    // deploy into a 15-minute retry loop.
     preflight_sui_balance().await?;
 
     let stack = FullStack::start(RPC_PORT, ENGINE_PORT, WALRUS_PORT)
@@ -524,9 +526,13 @@ async fn wait_for_carried_log(
     }
 }
 
-/// Checks the funded Sui key has enough balance for settlement auto-deploy
-/// (~0.03 SUI). Each test run deploys fresh because the workdir is ephemeral,
-/// so the key drains over time and must be refilled from the testnet faucet.
+/// Checks the funded Sui key carries the whole run budget from
+/// `podseq_e2e::run_budget` (the measured deploy publish + settle course +
+/// drill legs, with margin). Each test run deploys fresh because the
+/// workdir is ephemeral, so the key drains across runs and must be refilled
+/// from the testnet faucet — the 2026-12-10 scheduled run started at
+/// 0.287 SUI under the old 0.1 SUI threshold and starved the deploy, which
+/// retried an impossible 1.254 SUI budget every 15 s until it timed out.
 async fn preflight_sui_balance() -> Result<()> {
     let key_str = sui_signer_key_str()?.context("no funded Sui key available")?;
     let key =
@@ -538,9 +544,8 @@ async fn preflight_sui_balance() -> Result<()> {
             .context("checking SUI balance")
     })
     .await?;
-    // Settlement deploy + bridge vault init + several commits need ~0.05 SUI.
-    const MIN_BALANCE_MIST: u64 = 100_000_000; // 0.1 SUI
-    if balance < MIN_BALANCE_MIST {
+    let budget = run_budget::operator_run_budget_mist();
+    if balance < budget {
         // The faucet PoW grind must outrun the checkpoint freshness window
         // (~60-90 s), so the refill runs through the release-profile helper
         // binary — a debug-profile grind cannot finish in time. CI builds it
@@ -550,16 +555,15 @@ async fn preflight_sui_balance() -> Result<()> {
             .join("../target/release/faucet-refill");
         if !helper.exists() {
             bail!(
-                "balance {balance} < {MIN_BALANCE_MIST} MIST and the release refill \
-                 helper is missing at {}; build it with \
+                "balance {balance} < the {budget} MIST run budget and the \
+                 release refill helper is missing at {}; build it with \
                  `cargo build --release -p podseq-e2e --bin faucet-refill`",
                 helper.display()
             );
         }
+        let args = run_budget::refill_helper_args(SUI_RPC, &sender.to_string(), balance);
         let out = tokio::process::Command::new(&helper)
-            .args(["--rpc", SUI_RPC])
-            .args(["--recipient", &sender.to_string()])
-            .args(["--min-mist", &MIN_BALANCE_MIST.to_string()])
+            .args(&args)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .output()
@@ -578,7 +582,7 @@ async fn preflight_sui_balance() -> Result<()> {
             );
         }
     }
-    println!("e2e: SUI balance = {balance} MIST");
+    println!("e2e: SUI balance = {balance} MIST (run budget {budget})");
     Ok(())
 }
 

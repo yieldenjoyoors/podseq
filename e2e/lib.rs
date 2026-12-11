@@ -15,6 +15,7 @@ use anyhow::{bail, Context, Result};
 
 pub mod faucet;
 pub mod loadgen;
+pub mod run_budget;
 pub mod walrus;
 
 /// Reth image tag pinned for reproducible CI runs.
