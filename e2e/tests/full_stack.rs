@@ -32,8 +32,9 @@ use podseq_e2e::eth::{
 };
 use podseq_e2e::run_budget;
 use podseq_e2e::{
-    require_docker, sui_signer_key as sui_signer_key_str, FullStack, BRIDGE_FACTORY,
-    BRIDGE_TOKEN_PREDEPLOY, CARRIER_PREDEPLOY, GENESIS_ADDRESS, GENESIS_PKEY,
+    da_leg_summary, require_docker, resolve_log_dir, sui_signer_key as sui_signer_key_str,
+    FullStack, BRIDGE_FACTORY, BRIDGE_TOKEN_PREDEPLOY, CARRIER_PREDEPLOY, GENESIS_ADDRESS,
+    GENESIS_PKEY, SETTLE_FIRST_WAIT,
 };
 use podseq_sui::{
     settlement::{commitment_at, latest_height, table_uid},
@@ -132,10 +133,11 @@ async fn full_stack_produces_settles_and_serves_blobs() -> Result<()> {
 
     // 3. Settlement advances on Sui: latest_height moves past 0.
     //    Dumps the podseq logs on timeout: a stalled settle is either a node
-    //    error (WARN retry loop shows the Sui failure) or a gate hold (WARN
-    //    "settlement paused"), and without logs the two are indistinguishable
-    //    from testnet lag.
-    let settled = wait_for_settlement(&stack, &registry_id, Duration::from_secs(300)).await?;
+    //    error (WARN retry loop shows the Sui failure), a gate hold (WARN
+    //    "settlement paused"), or the DA publisher stuck in a walrus store
+    //    window — the bail message carries the DA-leg summary so the three
+    //    are distinguishable without digging compose logs.
+    let settled = wait_for_settlement(&stack, &registry_id, SETTLE_FIRST_WAIT).await?;
     println!("e2e: settlement at height {settled}");
 
     // 4. Walrus blob for a settled height is retrievable and decodes to a block
@@ -622,7 +624,10 @@ async fn wait_for_settlement(
         }
         if Instant::now() >= deadline {
             stack.dump_logs();
-            bail!("settlement never advanced on Sui after {timeout:?}");
+            let da = da_leg_summary(&resolve_log_dir(stack.project_name()))
+                .map(|summary| format!("; {summary}"))
+                .unwrap_or_default();
+            bail!("settlement never advanced on Sui after {timeout:?}{da}");
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }

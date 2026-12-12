@@ -90,14 +90,41 @@ stores from a wallet the test funds automatically at bring-up:
   and on low balance (`--n-clients 1`; `--gas-refill-amount` aligned with the
   2-SUI min balance so one top-up reaches it — the 0.5-SUI default strands
   the sub-wallet under the minimum and the 1s-periodic refiller hammers
-  failed top-ups).
+  failed top-ups). The WAL refill and min balance sit at 1 WAL, strictly
+  below the funding target: the 2026-12-11 scheduled run moved the whole
+  WAL holding into the sub-wallet at init, the main wallet then held no WAL
+  coins, and the 1s-periodic refiller logged `could not find WAL coins`
+  every second for the rest of the run — an error storm that drowned every
+  other signal in the compose logs. The funding phase now also prints the
+  post-swap WAL balance so a drained swap is visible in the log.
 
 Sizing: Walrus bills the encoded size of a blob (erasure coding plus a fixed
 64 MB of metadata per blob), and `walrus info` on current testnet prices a
-store's metadata at 0.0003 WAL — a run's ~30 stores cost well under 0.1 WAL.
-The targets live in `e2e/walrus.rs::FundingTargets` (2 WAL + a 1 SUI gas
-floor + 2 materialized 3-SUI top-up coins per run, 9 faucet rounds); the WAL
-target must stay at or above the daemon's `--wal-refill-amount` (2 WAL).
+store's metadata at 0.0003 WAL per epoch — a run's ~30 stores at 3 epochs
+cost well under 0.1 WAL. The targets live in
+`e2e/walrus.rs::FundingTargets` (3 WAL + a 1 SUI gas floor + 2 materialized
+3-SUI top-up coins per run, 10 faucet rounds from an empty wallet); the WAL
+target must stay strictly ABOVE the daemon's `--wal-refill-amount` (1 WAL)
+so the main wallet keeps a standing reserve.
+
+Two walrus-side behaviors the run must tolerate, both documented at
+docs.wal.app:
+
+- A blob expires at the BEGINNING of its end epoch, and testnet epochs last
+  1 day, so `epochs = 1` put every run one daily boundary away from losing
+  its blobs mid-run. The e2e stores for 3 epochs; at current pricing the
+  margin is noise.
+- Storage nodes process registration events asynchronously; in a node-lag
+  window every store answers `the blob has not been registered or has
+  already expired` for minutes while the registration is verifiably on-chain
+  (`walrus blob-status <id>` — verified exactly this way against the
+  2026-12-11 scheduled run: registration tx present, expiry epoch 610, all
+  stores rejected for 3+ minutes). The DA publisher retries forever with
+  capped backoff, so the run heals on its own; the harness's FIRST
+  settlement wait is budgeted at 15 minutes (`podseq_e2e::SETTLE_FIRST_WAIT`)
+  to outlast such a window, and its bail message carries the DA-leg summary
+  (`podseq_e2e::da_leg_summary`) naming the count and last publish error.
+  Later waits stay tight — the storm class only applies to the first flush.
 
 ### Operator-key run budget
 

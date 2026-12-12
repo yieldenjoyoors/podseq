@@ -710,6 +710,12 @@ volumes:
         }
     }
 
+    /// The compose project name, for evidence-dir resolution by callers
+    /// outside the crate (the failure paths in the integration tests).
+    pub fn project_name(&self) -> &str {
+        &self.project
+    }
+
     /// Dumps all container logs to stderr. Called on startup failure (so the
     /// test's error output shows why the stack didn't come up) and on Drop
     /// when the test panics (so failures inside the test body leave evidence
@@ -1205,6 +1211,40 @@ pub fn phase_summary(records: &[PhaseRecord]) -> String {
     text
 }
 
+/// Budget for the FIRST settlement wait of a full-stack run.
+///
+/// The DA publisher retries forever with capped backoff, so a walrus-side
+/// store window heals on its own; the harness's first-settle wait is the only
+/// ceiling, and walrus testnet's documented node event lag (`the blob has not
+/// been registered or has already expired` storms; docs.wal.app
+/// troubleshooting: "wait a few minutes") outlasts a 5-minute budget — the
+/// 2026-12-11 scheduled run's storm ran past 3 minutes with the registration
+/// verifiably on-chain. 15 minutes covers such a window; a healthy run
+/// settles in ~2 minutes, so the cost lands only on genuinely dead runs
+/// (e2e-full's job ceiling is 60 minutes, with ~25 spent before this wait).
+pub const SETTLE_FIRST_WAIT: std::time::Duration = std::time::Duration::from_secs(900);
+
+/// One-line DA-leg summary from the dumped compose logs, for failure
+/// messages: how many `DA batch publish failed` lines the node logged and
+/// what the last one said. `None` when the logs hold no such line or no
+/// compose-logs.txt exists (nothing dumped yet). Single-line and bounded —
+/// the workflow-annotation channel drops everything after the first newline
+/// and truncates mid-line.
+pub fn da_leg_summary(evidence_dir: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(evidence_dir.join("compose-logs.txt")).ok()?;
+    let failures: Vec<&str> = raw
+        .lines()
+        .filter(|line| line.contains("DA batch publish failed"))
+        .collect();
+    let last = failures.last()?;
+    let mut summary = format!("DA publish failing: {} error(s) logged", failures.len());
+    let tail = last.trim();
+    let start = tail.len().saturating_sub(140);
+    summary.push_str("; last: ");
+    summary.push_str(&tail[start..]);
+    Some(summary)
+}
+
 /// Directory where startup evidence is written. The default lives OUTSIDE the
 /// stack workdir on purpose — `Drop` deletes the workdir — and CI uploads the
 /// directory as a job artifact. Override with `PODSEQ_E2E_LOG_DIR`.
@@ -1536,6 +1576,52 @@ mod tests {
         super::write_evidence(&dir, "phase-timing.txt", "a: 1s\n").unwrap();
         let written = std::fs::read_to_string(dir.join("phase-timing.txt")).unwrap();
         assert_eq!(written, "a: 1s\n");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn da_leg_summary_names_count_and_last_error() {
+        let root = std::env::temp_dir().join(format!("podseq-e2e-daleg-{}", std::process::id()));
+        let dir = root.join("logs").join("proj");
+        super::write_evidence(
+            &dir,
+            "compose-logs.txt",
+            "podseq-1  | INFO block built height=9\n\
+             podseq-1  | ERROR DA batch publish failed; retrying in 500ms error=transport\n\
+             walrus-1  | INFO writing 1 blob\n\
+             podseq-1  | ERROR DA batch publish failed; retrying in 1s blocks=25 error=data availability failure: transport error: error sending request for url (http://walrus:9000/v1/blobs?epochs=1&permanent=true)\n",
+        )
+        .unwrap();
+        let summary = super::da_leg_summary(&dir).expect("summary from a failing log");
+        assert!(
+            summary.contains("DA publish failing: 2 error(s) logged"),
+            "{summary}"
+        );
+        assert!(summary.contains("last: "), "{summary}");
+        assert!(summary.contains("error sending request"), "{summary}");
+        assert!(
+            !summary.contains('\n'),
+            "single line for the annotation channel: {summary}"
+        );
+        assert!(summary.len() <= 200, "bounded: {summary}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn da_leg_summary_is_none_without_da_failures_or_logs() {
+        let root =
+            std::env::temp_dir().join(format!("podseq-e2e-daleg-none-{}", std::process::id()));
+        let dir = root.join("logs").join("proj");
+        // No compose-logs.txt at all.
+        assert!(super::da_leg_summary(&dir).is_none());
+        // Logs without DA failures.
+        super::write_evidence(
+            &dir,
+            "compose-logs.txt",
+            "podseq-1  | INFO block built height=1\n",
+        )
+        .unwrap();
+        assert!(super::da_leg_summary(&dir).is_none());
         std::fs::remove_dir_all(&root).unwrap();
     }
 
