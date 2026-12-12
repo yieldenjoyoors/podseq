@@ -33,11 +33,23 @@
 //!
 //! Cost shape that sizes the funding: Walrus bills the encoded size of a blob
 //! (about 4.5x the original plus a fixed 64 MB of metadata per blob). The e2e
-//! stores with `epochs = 1` — blobs only need to outlive the run — instead of
-//! the production default of 53 epochs. Current testnet pricing (live probed
-//! 2026-11-26 via `walrus info`) puts a store's metadata at 0.0003 WAL, so
-//! the funding targets are sized to the daemon's own refill amount (2 WAL),
-//! not to a per-blob estimate.
+//! stores with `epochs = 3` — blobs need to outlive the run plus a walrus
+//! day-epoch boundary, because a blob expires at the beginning of its end
+//! epoch and `epochs = 1` put every run one daily boundary away from losing
+//! its blobs — instead of the production default of 53 epochs. Current
+//! testnet pricing (live probed 2026-11-26 via `walrus info`) puts a store's
+//! metadata at 0.0003 WAL per epoch, so the funding target is sized to the
+//! daemon's refill schedule with a standing main-wallet reserve (3 WAL
+//! against a 1 WAL refill), not to a per-blob estimate.
+//!
+//! The store leg also depends on walrus testnet's own health: storage nodes
+//! process registration events asynchronously and a node-lag window rejects
+//! every store with `the blob has not been registered or has already
+//! expired` for minutes (docs.wal.app troubleshooting; hit by the 2026-12-11
+//! scheduled run, where the blob's registration was later verified on-chain
+//! via `walrus blob-status` while every store had been rejected). The DA
+//! publisher retries forever and the harness's first settlement wait is
+//! budgeted to outlast such a window (see `podseq_e2e::SETTLE_FIRST_WAIT`).
 
 use std::path::{Path, PathBuf};
 
@@ -71,6 +83,13 @@ const WAL_EXCHANGE_PACKAGE: Address = Address::new([
     0x82, 0x59, 0x38, 0x28, 0xed, 0x3f, 0xcb, 0x8c, 0x6a, 0x23, 0x5e, 0xac, 0x9a, 0xbd, 0x0a, 0xdb,
     0xe9, 0xc5, 0xf9, 0xbb, 0xff, 0xa9, 0xb1, 0xe7, 0xa4, 0x5c, 0xdd, 0x88, 0x44, 0x81, 0xef, 0x9f,
 ]);
+
+/// The testnet WAL coin type, same deployment generation as
+/// [`WAL_EXCHANGE_PACKAGE`] (read off the daemon's own refill logs and the
+/// live balance probe). Pinned because the funding phase reports the WAL
+/// balance through [`wal_balance`] after the swap.
+const WAL_COIN_TYPE: &str =
+    "0x8270feb7375eee355e64fdb69c50abb6b5f9393a722883c1cf45f8e26048810a::wal::WAL";
 const WAL_EXCHANGE_OBJECT: Address = Address::new([
     0x19, 0x82, 0x51, 0x21, 0xc5, 0x20, 0x80, 0xbb, 0x10, 0x73, 0x66, 0x22, 0x31, 0xcf, 0xea, 0x5c,
     0x0e, 0x4d, 0x90, 0x5f, 0xd1, 0x3e, 0x95, 0xf2, 0x1e, 0x9a, 0x01, 0x8f, 0x2e, 0xf4, 0x18, 0x62,
@@ -108,17 +127,20 @@ pub struct FundingTargets {
 }
 
 impl FundingTargets {
-    /// Covers the run's blob stores plus the daemon's own sub-wallet refill
-    /// amount (2 WAL, the `--wal-refill-amount` in the compose service).
-    /// Re-sized 2026-11-26 from live testnet pricing: `walrus info` prices a
-    /// store's metadata at 0.0003 WAL (the 64 MB metadata floor dominates),
-    /// so a run's ~30 stores cost well under 0.1 WAL — the old 16 WAL target
-    /// (sized when a store priced ~2.1 WAL) drove 20 faucet PoW rounds, ~18
-    /// minutes of every CI startup.
+    /// Covers the run's blob stores plus a standing reserve on the main
+    /// wallet ABOVE the daemon's `--wal-refill-amount` (1 WAL, the compose
+    /// service): the 2026-12-11 run moved the entire 2 WAL holding into the
+    /// sub-wallet at init, leaving the main wallet empty, and the 1s-periodic
+    /// refiller then logged `could not find WAL coins` every second for the
+    /// whole run — an error storm that drowned every other signal in the
+    /// compose logs. Sized 2026-11-26 from live testnet pricing: `walrus
+    /// info` prices a store's metadata at 0.0003 WAL per epoch (the 64 MB
+    /// metadata floor dominates), so a run's ~30 stores at 3 epochs cost
+    /// well under 0.1 WAL and the third WAL is pure refill headroom.
     pub fn defaults() -> Self {
         Self {
             sui_floor_mist: 1_000_000_000,
-            wal_target_frost: 2_000_000_000,
+            wal_target_frost: 3_000_000_000,
             materialized_coins: 2,
             materialized_coin_mist: 3_000_000_000,
         }
@@ -253,13 +275,31 @@ pub async fn ensure_client_config(workdir: &Path, http: &reqwest::Client) -> Res
         let text = resp.error_for_status().ok()?.text().await.ok()?;
         Some(text)
     };
-    let content = match fetched.await {
+    let fetched = fetched.await;
+    // The fallback silently changes which walrus system objects the daemon
+    // talks to, so the source is part of the run's visible record: a store
+    // storm against a fixture-configured daemon must be diagnosable from the
+    // harness log alone.
+    let source = config_source_label(fetched.as_deref());
+    println!("e2e: walrus client config source: {source}");
+    let content = match fetched {
         Some(text) if text.contains("system_object") => text,
         // Network hiccup or a docs-side format change: the committed copy is
         // the stable fallback.
         _ => CLIENT_CONFIG_FIXTURE.to_string(),
     };
     write_client_config(workdir, &with_daemon_wallet_config(&content))
+}
+
+/// Which copy of the client config landed: the fetched canonical one, or the
+/// committed fixture fallback. `Some` content that lacks `system_object`
+/// counts as the fallback (the caller discards it the same way) — the label
+/// must describe the content that will actually be written.
+fn config_source_label(fetched: Option<&str>) -> &'static str {
+    match fetched {
+        Some(text) if text.contains("system_object") => "fetched canonical",
+        _ => "committed fixture",
+    }
 }
 
 /// Points the client config's `wallet_config` at the daemon's Sui wallet
@@ -329,7 +369,10 @@ pub fn with_daemon_wallet_config(content: &str) -> String {
 /// The compose `walrus` service: one daemon serving both the publisher write
 /// path and the aggregator read path on the same port. Sub-wallet knobs are
 /// tuned down from the defaults so refills move small amounts and a
-/// faucet-sized main wallet lasts the run.
+/// faucet-sized main wallet lasts the run. The WAL refill stays strictly
+/// below the funding target ([`FundingTargets::defaults`]) so the main
+/// wallet keeps a standing reserve — the 2026-12-11 storm refilled the
+/// whole holding into the sub-wallet and then errored every second.
 pub fn daemon_service(walrus_port: u16) -> String {
     format!(
         r#"  walrus:
@@ -347,9 +390,9 @@ pub fn daemon_service(walrus_port: u16) -> String {
       - --n-clients
       - "1"
       - --sub-wallets-min-balance
-      - "2000000000"
+      - "1000000000"
       - --wal-refill-amount
-      - "2000000000"
+      - "1000000000"
       - --gas-refill-amount
       - "2000000000"
     environment:
@@ -468,16 +511,22 @@ pub async fn swap_sui_for_wal(
     Ok(())
 }
 
-/// The `[walrus]` section of the e2e podseq.toml: both URLs point at the
-/// in-stack daemon, and blobs store for one epoch.
+/// The `podseq.toml` `[walrus]` section of the e2e stack: both URLs point at the
+/// in-stack daemon, and blobs store for 3 epochs — the run needs blobs to
+/// outlive the run plus the walrus day-epoch boundary class (a blob expires
+/// at the BEGINNING of its end epoch, so `epochs = 1` left nothing between
+/// the store and the next daily boundary), not the production default of 53.
+/// At 0.0003 WAL per store-epoch the third epoch costs a rounding error.
 pub fn e2e_walrus_config() -> &'static str {
     r#"[walrus]
 # The in-stack daemon pays storage from its own faucet-funded wallet, so the
-# e2e stores for 1 epoch — blobs only need to outlive the run — instead of the
-# production default of 53.
+# e2e stores for 3 epochs — blobs need to outlive the run plus a walrus
+# day-epoch boundary (a blob expires at the beginning of its end epoch, so
+# epochs = 1 put every run one boundary away from losing its blobs) —
+# instead of the production default of 53.
 publisher_url = "http://walrus:9000"
 aggregator_url = "http://walrus:9000"
-epochs = 1
+epochs = 3
 "#
 }
 
@@ -533,7 +582,42 @@ pub async fn fund_wallet(
     let self_coins = vec![targets.materialized_coin_mist; targets.materialized_coins as usize];
     swap_sui_for_wal(rpc_url, &key, swap, &self_coins)
         .await
-        .context("swapping SUI for WAL")
+        .context("swapping SUI for WAL")?;
+    // Report the post-swap WAL balance: the 2026-12-11 run swapped 2 WAL and
+    // the store leg still failed, and the harness log had no line saying the
+    // WAL was ever there — diagnosing it took on-chain probes.
+    let wal = wal_balance(rpc_url, wallet_address).await?;
+    println!("{}", wal_balance_line(wal, targets.wal_target_frost));
+    Ok(())
+}
+
+/// The WAL balance of `owner` in FROST (1 WAL = 1e9 FROST), 0 when the wallet
+/// holds none. Live path: reads the gRPC balance list like
+/// `podseq_sui::settlement::sui_balance`, filtered to the WAL coin type.
+async fn wal_balance(rpc_url: &str, owner: &str) -> Result<u64> {
+    use futures::StreamExt;
+
+    let rpc = sui_rpc::Client::new(rpc_url).context("building the rpc client")?;
+    let mut request = sui_rpc::proto::sui::rpc::v2::ListBalancesRequest::default();
+    request.owner = Some(owner.to_string());
+    let stream = rpc.list_balances(request);
+    futures::pin_mut!(stream);
+    while let Some(item) = stream.next().await {
+        let balance = item.context("listing balances")?;
+        if balance.coin_type.as_deref() == Some(WAL_COIN_TYPE) {
+            return Ok(balance.balance.unwrap_or(0));
+        }
+    }
+    Ok(0)
+}
+
+/// The single funding log line for the post-swap WAL balance: names the
+/// balance, the unit, and the target so a drained swap is visible in the
+/// harness log without on-chain probes.
+fn wal_balance_line(balance_frost: u64, target_frost: u64) -> String {
+    format!(
+        "e2e: walrus wallet WAL balance = {balance_frost} FROST after the swap (target {target_frost})"
+    )
 }
 
 /// Refills `recipient` to `target_mist` through the release-profile helper,
@@ -786,9 +870,10 @@ mod tests {
     #[test]
     fn fresh_wallet_needs_the_full_budget() {
         let targets = FundingTargets::defaults();
-        // 1 SUI floor + 2 WAL target + 2 materialized 3-SUI gas coins, one
-        // payout per round.
-        assert_eq!(faucet_requests_needed(0, &targets), 9);
+        // 1 SUI floor + 3 WAL target + 2 materialized 3-SUI gas coins, one
+        // payout per round. The third WAL is the standing reserve that keeps
+        // the main wallet out of the daemon refiller's error storm.
+        assert_eq!(faucet_requests_needed(0, &targets), 10);
     }
 
     #[test]
@@ -1051,6 +1136,18 @@ mod tests {
         // balance, so the 1s-periodic refiller hammers failed top-ups every
         // second; one aligned gas transfer reaches min in a single shot.
         assert!(svc.contains("--gas-refill-amount"), "gas refill: {svc}");
+        // The WAL refill and min balance sit at 1 WAL, strictly below the
+        // funding target, so the init top-up leaves a standing reserve on the
+        // main wallet instead of draining it into the sub-wallet (the
+        // 2026-12-11 every-second refill-error storm).
+        assert!(
+            svc.contains("--wal-refill-amount\n      - \"1000000000\""),
+            "1 WAL refill pinned: {svc}"
+        );
+        assert!(
+            svc.contains("--sub-wallets-min-balance\n      - \"1000000000\""),
+            "1 WAL min balance pinned: {svc}"
+        );
     }
 
     #[test]
@@ -1059,12 +1156,12 @@ mod tests {
         // Fully funded: swap the WAL target, keep the gas floor.
         assert_eq!(
             swap_amount(total_target_mist(&targets), &targets),
-            Some(2_000_000_000)
+            Some(3_000_000_000)
         );
         // Partially funded: swap what exists above the floor.
         assert_eq!(
             swap_amount(total_target_mist(&targets) + 500_000_000, &targets),
-            Some(2_000_000_000)
+            Some(3_000_000_000)
         );
         assert_eq!(
             swap_amount(targets.sui_floor_mist + 500_000_000, &targets),
@@ -1076,7 +1173,11 @@ mod tests {
     }
 
     #[test]
-    fn e2e_config_points_at_the_daemon_with_one_epoch() {
+    fn e2e_config_points_at_the_daemon_with_a_boundary_margin() {
+        // A walrus blob expires at the BEGINNING of its end epoch, and walrus
+        // testnet epochs are 1 day: `epochs = 1` left a run one daily boundary
+        // away from losing its blobs. Three epochs cost 3 x 0.0003 WAL of
+        // metadata per store — noise against the funding targets.
         let cfg = e2e_walrus_config();
         assert!(
             cfg.contains("publisher_url = \"http://walrus:9000\""),
@@ -1086,7 +1187,55 @@ mod tests {
             cfg.contains("aggregator_url = \"http://walrus:9000\""),
             "{cfg}"
         );
-        assert!(cfg.contains("epochs = 1"), "{cfg}");
+        assert!(cfg.contains("epochs = 3"), "{cfg}");
+    }
+
+    #[test]
+    fn funding_target_keeps_a_standing_reserve_over_the_daemon_refill() {
+        // The 2026-12-11 run refilled the whole WAL holding into the
+        // sub-wallet at init; the main wallet then held no WAL coins and the
+        // 1s-periodic daemon refiller logged an error every second for the
+        // rest of the run. The funding target must stay strictly above the
+        // compose service's --wal-refill-amount so the main wallet keeps a
+        // standing reserve.
+        let targets = FundingTargets::defaults();
+        assert!(
+            targets.wal_target_frost > 1_000_000_000,
+            "target {} must exceed the pinned 1 WAL refill",
+            targets.wal_target_frost
+        );
+        let svc = daemon_service(19335);
+        assert!(
+            svc.contains("\"1000000000\""),
+            "compose pins the 1 WAL refill: {svc}"
+        );
+    }
+
+    #[test]
+    fn wal_balance_line_names_balance_and_target() {
+        let line = wal_balance_line(2_500_000_000, 3_000_000_000);
+        assert!(
+            line.starts_with("e2e: walrus wallet WAL balance = "),
+            "{line}"
+        );
+        assert!(line.contains("2500000000 FROST"), "{line}");
+        assert!(line.contains("target 3000000000"), "{line}");
+    }
+
+    #[test]
+    fn config_source_label_distinguishes_fetched_from_fixture() {
+        // `system_object` is the marker the fetch path accepts; a fetched
+        // page WITHOUT it is discarded exactly like a failed fetch, so the
+        // label must call both cases the fixture.
+        assert_eq!(
+            config_source_label(Some("system_object: 0x1\n")),
+            "fetched canonical"
+        );
+        assert_eq!(
+            config_source_label(Some("<html>docs page moved</html>")),
+            "committed fixture"
+        );
+        assert_eq!(config_source_label(None), "committed fixture");
     }
 
     #[test]
@@ -1288,7 +1437,7 @@ mod live {
     /// reached. Run explicitly:
     /// `cargo test -p podseq-e2e --lib walrus::live::fund_wallet_funds_a_fresh_wallet -- --ignored --nocapture`
     /// (needs the release refill helper: `cargo build --release -p podseq-e2e --bin faucet-refill`;
-    /// spends ~9 faucet PoW rounds, several minutes).
+    /// spends ~10 faucet PoW rounds, several minutes).
     #[tokio::test]
     #[ignore]
     async fn fund_wallet_funds_a_fresh_wallet() {
