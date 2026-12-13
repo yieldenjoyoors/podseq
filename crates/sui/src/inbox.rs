@@ -66,8 +66,10 @@ pub struct PendingTx {
 /// inbox needs: two `get_object` shapes. Tests mock this trait; production
 /// wires [`SuiInboxTransport`].
 pub trait InboxTransport: Send + Sync + 'static {
-    /// Fetches the raw BCS contents of an object. Errors when it does not
-    /// exist.
+    /// Fetches the raw BCS contents of an object. `InboxError::NotFound` when
+    /// it does not exist — typed absence, distinct from a transport failure
+    /// ([`InboxError::Rpc`]) — so optional-object readers may fall back to
+    /// defaults on absence only.
     fn object_contents<'a>(
         &'a self,
         id: &'a Address,
@@ -103,18 +105,7 @@ impl InboxTransport for SuiInboxTransport {
         &'a self,
         id: &'a Address,
     ) -> InboxFuture<'a, Result<Vec<u8>, InboxError>> {
-        Box::pin(async move {
-            object_contents(&self.rpc_url, id, "inbox")
-                .await
-                .map_err(|e| match e {
-                    crate::settlement::SettlementError::Execution(msg)
-                        if msg.contains("not found") || msg.contains("no contents") =>
-                    {
-                        InboxError::NotFound(msg)
-                    }
-                    other => InboxError::Rpc(other.to_string()),
-                })
-        })
+        Box::pin(async move { map_object_read(object_contents(&self.rpc_url, id, "inbox").await) })
     }
 
     fn field_contents<'a>(
@@ -122,11 +113,32 @@ impl InboxTransport for SuiInboxTransport {
         table: &'a Address,
         key: u64,
     ) -> InboxFuture<'a, Result<Option<Vec<u8>>, InboxError>> {
-        Box::pin(async move {
-            field_contents(&self.rpc_url, table, key)
-                .await
-                .map_err(|e| InboxError::Rpc(e.to_string()))
-        })
+        Box::pin(async move { map_field_read(field_contents(&self.rpc_url, table, key).await) })
+    }
+}
+
+/// Maps an object read's outcome onto the inbox error space: the read
+/// helpers' typed absence (a gRPC `NOT_FOUND` status or an OK response with
+/// no object) becomes [`InboxError::NotFound`], and every other failure stays
+/// a transport error — a dead RPC must never read as "absent field".
+fn map_object_read(read: Result<Vec<u8>, SettlementError>) -> Result<Vec<u8>, InboxError> {
+    match read {
+        Ok(bytes) => Ok(bytes),
+        Err(SettlementError::NotFound { label }) => Err(InboxError::NotFound(label)),
+        Err(e) => Err(InboxError::Rpc(e.to_string())),
+    }
+}
+
+/// Maps a table-entry read's outcome: typed absence is the absent-key case
+/// ([`None`]), so optional-entry lookups see the same shape whichever way the
+/// server reports it; every other failure stays a transport error.
+fn map_field_read(
+    read: Result<Option<Vec<u8>>, SettlementError>,
+) -> Result<Option<Vec<u8>>, InboxError> {
+    match read {
+        Ok(entry) => Ok(entry),
+        Err(SettlementError::NotFound { .. }) => Ok(None),
+        Err(e) => Err(InboxError::Rpc(e.to_string())),
     }
 }
 
@@ -976,6 +988,52 @@ mod tests {
             reader.window(Address::new([0x77; 32]), 0).await,
             Err(InboxError::Rpc(msg)) if msg.contains("transport down")
         ));
+    }
+
+    // ---------- production read mapping (absence vs transport failure) ----------
+
+    #[test]
+    fn object_read_maps_typed_absence_to_not_found() {
+        let mapped = map_object_read(Err(SettlementError::NotFound {
+            label: "inbox object 0x5cc".into(),
+        }));
+        assert_eq!(
+            mapped.unwrap_err().to_string(),
+            "object not found: inbox object 0x5cc"
+        );
+        assert_eq!(map_object_read(Ok(vec![7, 8, 9])).unwrap(), vec![7, 8, 9]);
+    }
+
+    #[test]
+    fn object_read_never_reads_transport_failure_as_absence() {
+        // A connection failure must stay an error: optional-field readers
+        // treat absence as "use the default", and silently adopting defaults
+        // while the chain is unreachable would mask a partition.
+        let mapped = map_object_read(Err(SettlementError::Rpc("connection refused".into())));
+        assert!(matches!(mapped, Err(InboxError::Rpc(ref m)) if m.contains("connection refused")));
+
+        // Absence is typed at the read helpers, never string-guessed: the
+        // legacy contains-match shapes are opaque errors now.
+        let legacy = map_object_read(Err(SettlementError::Execution(
+            "inbox object not found".into(),
+        )));
+        assert!(matches!(legacy, Err(InboxError::Rpc(_))));
+    }
+
+    #[test]
+    fn field_read_maps_typed_absence_to_no_entry() {
+        let mapped = map_field_read(Err(SettlementError::NotFound {
+            label: "inbox field 3".into(),
+        }));
+        assert_eq!(mapped.unwrap(), None);
+    }
+
+    #[test]
+    fn field_read_keeps_transport_failures_and_entries_straight() {
+        let mapped = map_field_read(Err(SettlementError::Rpc("connection refused".into())));
+        assert!(matches!(mapped, Err(InboxError::Rpc(ref m)) if m.contains("connection refused")));
+        assert_eq!(map_field_read(Ok(None)).unwrap(), None);
+        assert_eq!(map_field_read(Ok(Some(vec![1]))).unwrap(), Some(vec![1]));
     }
 
     #[test]

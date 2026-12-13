@@ -24,10 +24,12 @@ thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 url.workspace = true
+tonic.workspace = true
 
 [dev-dependencies]
 alloy-primitives = { workspace = true, features = ["rlp"] }
 alloy-rlp = "0.3.17"
 alloy-trie = "0.9.9"
 anyhow.workspace = true
+prost = { version = "0.14", default-features = false }
 tokio.workspace = true

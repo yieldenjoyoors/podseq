@@ -13,6 +13,7 @@ use sui_rpc::proto::sui::rpc::v2::ExecuteTransactionRequest;
 use sui_rpc::proto::sui::rpc::v2::ExecutionError;
 use sui_rpc::proto::sui::rpc::v2::GetEpochRequest;
 use sui_rpc::proto::sui::rpc::v2::GetObjectRequest;
+use sui_rpc::proto::sui::rpc::v2::GetObjectResponse;
 use sui_rpc::proto::sui::rpc::v2::ListBalancesRequest;
 use sui_sdk_types::Address;
 use sui_sdk_types::Identifier;
@@ -66,6 +67,22 @@ fn parse_contract_ids(
     ))
 }
 
+/// Classifies a failed `get_object` call: a gRPC `NOT_FOUND` status is the
+/// same absence as an OK response carrying no object, and must not read as a
+/// transport failure — optional-field readers key off the typed absence to
+/// fall back to defaults (the 2026-12-12 e2e run WARN-ed `window read
+/// failed … not found` every five seconds because only the OK-empty shape
+/// was classified).
+fn object_read_error(label: &str, id: &Address, status: tonic::Status) -> SettlementError {
+    if status.code() == tonic::Code::NotFound {
+        SettlementError::NotFound {
+            label: format!("{label} object {id}"),
+        }
+    } else {
+        SettlementError::Rpc(format!("get_object: {status}"))
+    }
+}
+
 /// Fetches the raw BCS contents of an object in one `get_object`.
 pub(crate) async fn object_contents(
     rpc_url: &str,
@@ -77,15 +94,19 @@ pub(crate) async fn object_contents(
         .ledger_client()
         .get_object(GetObjectRequest::new(id).with_read_mask(FieldMask::from_str("contents")))
         .await
-        .map_err(|e| SettlementError::Rpc(format!("get_object: {e}")))?;
+        .map_err(|e| object_read_error(label, id, e))?;
     let obj = response
         .into_inner()
         .object
-        .ok_or_else(|| SettlementError::Execution(format!("{label} object not found")))?;
+        .ok_or_else(|| SettlementError::NotFound {
+            label: format!("{label} object {id}"),
+        })?;
     let bytes = obj
         .contents
         .and_then(|c| c.value)
-        .ok_or_else(|| SettlementError::Execution(format!("{label} has no contents")))?;
+        .ok_or_else(|| SettlementError::NotFound {
+            label: format!("{label} object {id} has no contents"),
+        })?;
     Ok(bytes.to_vec())
 }
 
@@ -98,20 +119,41 @@ pub(crate) async fn field_contents(
 ) -> Result<Option<Vec<u8>>, SettlementError> {
     let mut rpc = sui_rpc::Client::new(rpc_url).map_err(|e| SettlementError::Rpc(e.to_string()))?;
     let field_id = table.derive_dynamic_child_id(&TypeTag::U64, &key.to_le_bytes());
-    let response = rpc
+    let read = rpc
         .ledger_client()
         .get_object(
             GetObjectRequest::new(&field_id).with_read_mask(FieldMask::from_str("contents")),
         )
-        .await
-        .map_err(|e| SettlementError::Rpc(format!("get_object (field): {e}")))?;
+        .await;
+    field_entry_bytes(&field_id, read)
+}
+
+/// Decodes a `get_object` for a table entry: `Ok(None)` on absence — a gRPC
+/// `NOT_FOUND` status is that same absent-key case, matching the
+/// [`commitment_at`] None-when-unsettled contract — the raw BCS on a present
+/// entry, and a typed error for transport failures.
+fn field_entry_bytes(
+    field_id: &Address,
+    read: Result<tonic::Response<GetObjectResponse>, tonic::Status>,
+) -> Result<Option<Vec<u8>>, SettlementError> {
+    let response = match read {
+        Ok(response) => response,
+        Err(status) if status.code() == tonic::Code::NotFound => return Ok(None),
+        Err(status) => {
+            return Err(SettlementError::Rpc(format!(
+                "get_object (field): {status}"
+            )));
+        }
+    };
     let Some(obj) = response.into_inner().object else {
         return Ok(None);
     };
     let bytes = obj
         .contents
         .and_then(|c| c.value)
-        .ok_or_else(|| SettlementError::Execution("field contents missing raw BCS".into()))?;
+        .ok_or_else(|| SettlementError::NotFound {
+            label: format!("field {field_id} has no contents"),
+        })?;
     Ok(Some(bytes.to_vec()))
 }
 
@@ -144,6 +186,16 @@ pub enum SettlementError {
     },
     #[error("parse error: {0}")]
     Parse(String),
+    /// The queried object does not exist. Distinct from [`SettlementError::Rpc`]
+    /// so read-layer consumers can treat absence (an optional dynamic field,
+    /// an unset override) differently from a transport failure — a server may
+    /// answer OK-with-no-object or a gRPC `NOT_FOUND` status, and both shapes
+    /// must read the same.
+    #[error("{label} not found")]
+    NotFound {
+        /// What was queried, e.g. `inbox object 0x5cc…`.
+        label: String,
+    },
 }
 
 /// `inbox.move` `E_DEADLINE_EXCEEDED`: the inclusion deadline for a pending
@@ -1919,5 +1971,85 @@ mod tests {
         let opaque = SettlementError::Execution("boom".into());
         assert_eq!(opaque.abort_class(), None);
         assert_eq!(SettlementError::Rpc("x".into()).abort_class(), None);
+    }
+
+    #[test]
+    fn typed_absence_is_a_non_abort_and_names_the_object() {
+        let absent = SettlementError::NotFound {
+            label: "registry object 0xabc".into(),
+        };
+        assert_eq!(absent.abort_class(), None);
+        assert_eq!(absent.to_string(), "registry object 0xabc not found");
+    }
+
+    #[test]
+    fn grpc_not_found_status_classifies_as_typed_absence() {
+        let id = sui_sdk_types::Address::new([0x11; 32]);
+        let absent = object_read_error(
+            "inbox",
+            &id,
+            tonic::Status::not_found("Object 0x1111 not found"),
+        );
+        assert!(matches!(
+            absent,
+            SettlementError::NotFound { ref label }
+                if label.starts_with("inbox object 0x1111")
+        ));
+
+        let down = object_read_error(
+            "inbox",
+            &id,
+            tonic::Status::unavailable("connection refused"),
+        );
+        assert!(matches!(
+            down,
+            SettlementError::Rpc(ref m) if m.contains("connection refused")
+        ));
+    }
+
+    #[test]
+    fn field_entry_reads_not_found_status_as_the_absent_key() {
+        let id = sui_sdk_types::Address::new([0x22; 32]);
+        let read: Result<tonic::Response<GetObjectResponse>, _> =
+            Err(tonic::Status::not_found("Object 0x2222 not found"));
+        assert_eq!(field_entry_bytes(&id, read).unwrap(), None);
+    }
+
+    #[test]
+    fn field_entry_reads_ok_empty_as_the_absent_key() {
+        let id = sui_sdk_types::Address::new([0x22; 32]);
+        let read = Ok(tonic::Response::new(GetObjectResponse::default()));
+        assert_eq!(field_entry_bytes(&id, read).unwrap(), None);
+    }
+
+    #[test]
+    fn field_entry_reads_transport_failure_as_an_error() {
+        let id = sui_sdk_types::Address::new([0x22; 32]);
+        let read: Result<tonic::Response<GetObjectResponse>, _> =
+            Err(tonic::Status::unavailable("connection refused"));
+        let out = field_entry_bytes(&id, read).unwrap_err();
+        assert!(matches!(out, SettlementError::Rpc(ref m) if m.contains("connection refused")));
+    }
+
+    #[test]
+    fn field_entry_decodes_present_contents_and_rejects_missing_bcs() {
+        use sui_rpc::proto::sui::rpc::v2::{Bcs, Object};
+        let id = sui_sdk_types::Address::new([0x22; 32]);
+        let mut bcs = Bcs::default();
+        bcs.value = Some(prost::bytes::Bytes::from_static(b"\x01\x02"));
+        let mut obj = Object::default();
+        obj.contents = Some(bcs);
+        let mut present = GetObjectResponse::default();
+        present.object = Some(obj);
+        assert_eq!(
+            field_entry_bytes(&id, Ok(tonic::Response::new(present))).unwrap(),
+            Some(vec![1, 2])
+        );
+
+        let mut bare = GetObjectResponse::default();
+        bare.object = Some(Object::default());
+        let out = field_entry_bytes(&id, Ok(tonic::Response::new(bare))).unwrap_err();
+        assert!(matches!(out, SettlementError::NotFound { ref label }
+            if label.contains(&format!("field {id}"))));
     }
 }

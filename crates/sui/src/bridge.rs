@@ -60,6 +60,12 @@ impl From<SettlementError> for BridgeError {
             crate::settlement::SettlementError::Rpc(s) => BridgeError::Rpc(s),
             crate::settlement::SettlementError::Build(s) => BridgeError::Build(s),
             crate::settlement::SettlementError::Execution(s) => BridgeError::Execution(s),
+            // Typed absence is only meaningful for optional-field reads, which
+            // the bridge flows do not have: a missing object mid-relay is an
+            // ordinary retryable failure.
+            crate::settlement::SettlementError::NotFound { label } => {
+                BridgeError::Rpc(format!("{label} not found"))
+            }
             crate::settlement::SettlementError::MoveAbort {
                 label,
                 module,
@@ -477,6 +483,50 @@ impl From<BridgeError> for CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_absence_mid_relay_reads_as_a_retryable_rpc_failure() {
+        let e: BridgeError = crate::settlement::SettlementError::NotFound {
+            label: "vault object 0x1".into(),
+        }
+        .into();
+        assert!(matches!(e, BridgeError::Rpc(ref m) if m.contains("vault object 0x1")));
+    }
+
+    #[test]
+    fn settlement_errors_map_class_by_class_into_bridge_errors() {
+        use crate::settlement::SettlementError;
+        let io = SettlementError::Io(std::io::Error::other("disk"));
+        assert!(matches!(BridgeError::from(io), BridgeError::Io(_)));
+        assert!(matches!(
+            BridgeError::from(SettlementError::Key("k".into())),
+            BridgeError::Key(_)
+        ));
+        assert!(matches!(
+            BridgeError::from(SettlementError::Rpc("r".into())),
+            BridgeError::Rpc(_)
+        ));
+        assert!(matches!(
+            BridgeError::from(SettlementError::Build("b".into())),
+            BridgeError::Build(_)
+        ));
+        assert!(matches!(
+            BridgeError::from(SettlementError::Execution("e".into())),
+            BridgeError::Execution(_)
+        ));
+        assert!(matches!(
+            BridgeError::from(SettlementError::MoveAbort {
+                label: "withdraw".into(),
+                module: "bridge".into(),
+                code: 1,
+            }),
+            BridgeError::MoveAbort { .. }
+        ));
+        assert!(matches!(
+            BridgeError::from(SettlementError::Parse("p".into())),
+            BridgeError::Parse(_)
+        ));
+    }
 
     /// The entomb tx's changed objects: the entombed cap and the rotation
     /// state land as object-owned children, the minted `OpsCap` is the only

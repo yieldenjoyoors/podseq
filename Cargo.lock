@@ -4113,6 +4113,7 @@ dependencies = [
  "futures",
  "k256 0.14.0",
  "podseq-core",
+ "prost",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -4122,6 +4123,7 @@ dependencies = [
  "sui-transaction-builder",
  "thiserror 2.0.21",
  "tokio",
+ "tonic",
  "tracing",
  "url",
 ]

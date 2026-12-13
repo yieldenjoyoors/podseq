@@ -4101,6 +4101,7 @@ dependencies = [
  "sui-transaction-builder",
  "thiserror 2.0.21",
  "tokio",
+ "tonic",
  "tracing",
  "url",
 ]
