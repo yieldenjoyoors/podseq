@@ -26,6 +26,7 @@ use podseq_e2e::abi::{
     encode_adopt_bridge, encode_bridge_initialize, encode_create_bridge, encode_factory_initialize,
     selector,
 };
+use podseq_e2e::carrier::carried_log_entry_matches;
 use podseq_e2e::eth::{
     eth_balance_of, eth_call_address, eth_call_bool, eth_chain_id, eth_gas_price,
     eth_get_transaction_count, rpc_call,
@@ -33,8 +34,8 @@ use podseq_e2e::eth::{
 use podseq_e2e::run_budget;
 use podseq_e2e::{
     da_leg_summary, require_docker, resolve_log_dir, sui_signer_key as sui_signer_key_str,
-    FullStack, BRIDGE_FACTORY, BRIDGE_TOKEN_PREDEPLOY, CARRIER_PREDEPLOY, GENESIS_ADDRESS,
-    GENESIS_PKEY, SETTLE_FIRST_WAIT,
+    write_evidence, FullStack, BRIDGE_FACTORY, BRIDGE_TOKEN_PREDEPLOY, CARRIER_PREDEPLOY,
+    GENESIS_ADDRESS, GENESIS_PKEY, SETTLE_FIRST_WAIT,
 };
 use podseq_sui::{
     settlement::{commitment_at, latest_height, table_uid},
@@ -471,24 +472,9 @@ async fn submit_to_inbox_with_retry(
     }
 }
 
-/// True when `data_hex` is the ABI encoding of `expected` as the `bytes`
-/// argument of the `Carried` event: a 32-byte length word, the payload,
-/// right-padding.
-fn carried_log_data_matches(data_hex: &str, expected: &[u8]) -> bool {
-    let Ok(bytes) = hex::decode(data_hex.trim_start_matches("0x")) else {
-        return false;
-    };
-    if bytes.len() < 32 {
-        return false;
-    }
-    let mut len_word = [0u8; 8];
-    len_word.copy_from_slice(&bytes[24..32]);
-    let len = u64::from_be_bytes(len_word) as usize;
-    len == expected.len() && bytes.len() >= 32 + len && bytes[32..32 + len] == *expected
-}
-
 /// Polls the carrier predeploy's logs until a `Carried` log records exactly
 /// `expected` — the L2-side proof the sequencer carried this submission.
+/// The bail names what was scanned so a mismatch diagnoses itself.
 async fn wait_for_carried_log(
     http: &reqwest::Client,
     rpc_url: &str,
@@ -496,9 +482,14 @@ async fn wait_for_carried_log(
     timeout: Duration,
 ) -> Result<()> {
     let deadline = Instant::now() + timeout;
+    let mut scanned = 0usize;
+    let mut carried_topic = 0usize;
     loop {
         if Instant::now() >= deadline {
-            bail!("no Carried log ever recorded the submitted bytes");
+            bail!(
+                "no Carried log recorded the submitted bytes in {timeout:?}: \
+                 {scanned} predeploy logs scanned, {carried_topic} with the Carried topic"
+            );
         }
         match rpc_call::<serde_json::Value>(
             http,
@@ -514,11 +505,13 @@ async fn wait_for_carried_log(
         {
             Ok(serde_json::Value::Array(entries)) => {
                 for entry in &entries {
-                    if let Some(data) = entry.get("data").and_then(|d| d.as_str()) {
-                        if carried_log_data_matches(data, expected) {
-                            return Ok(());
-                        }
+                    scanned += 1;
+                    let (data_matched, carried_topic_entry) =
+                        carried_log_entry_matches(entry, expected);
+                    if data_matched {
+                        return Ok(());
                     }
+                    carried_topic += usize::from(carried_topic_entry);
                 }
             }
             Ok(other) => eprintln!("e2e: unexpected eth_getLogs result: {other}"),
@@ -526,6 +519,61 @@ async fn wait_for_carried_log(
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
+}
+
+/// Runs the release refill helper, records its streams into the preflight
+/// evidence dir, and maps a failed run to an error naming the status plus a
+/// bounded stderr tail (annotations truncate mid-line on large output).
+async fn run_refill_helper(helper: &std::path::Path, args: &[String]) -> Result<()> {
+    let out = tokio::process::Command::new(helper)
+        .args(args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .await
+        .context("running the faucet refill helper")?;
+    // The helper's captured streams are the record of where a slow refill
+    // window went; the walrus funding writes its own copy under the generic
+    // `faucet-refill-output.txt` name, so this one carries a distinct name
+    // instead of being overwritten by the later phase.
+    let record = format!(
+        "exit code: {}\n--- stdout ---\n{}\n--- stderr ---\n{}\n",
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    let evidence_dir = resolve_log_dir("podseq-e2e-preflight");
+    if let Err(e) = write_evidence(&evidence_dir, "operator-refill-output.txt", &record) {
+        eprintln!("e2e: could not write refill evidence: {e:#}");
+    }
+    if !out.status.success() {
+        bail!(
+            "faucet refill helper failed: {} {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
+/// Re-reads the balance after a successful helper run and fails the run
+/// fast when the payout never landed above the budget — starving later
+/// costs a 15-minute deploy retry loop before anything names the cause.
+async fn confirm_refilled_balance(sender: &str, budget: u64, started_at: u64) -> Result<u64> {
+    let refilled = sui_query_retrying(|| async {
+        podseq_sui::settlement::sui_balance(SUI_RPC, sender)
+            .await
+            .context("re-reading SUI balance after refill")
+    })
+    .await?;
+    println!("e2e: SUI balance after refill = {refilled} MIST (run budget {budget})");
+    if refilled < budget {
+        bail!(
+            "refill helper succeeded but balance {refilled} is still under the {budget} \
+             MIST run budget (started at {started_at}); see operator-refill-output.txt"
+        );
+    }
+    Ok(refilled)
 }
 
 /// Checks the funded Sui key carries the whole run budget from
@@ -540,8 +588,9 @@ async fn preflight_sui_balance() -> Result<()> {
     let key =
         podseq_sui::parse_signer_key(&key_str).map_err(|e| anyhow!("invalid sui key: {e}"))?;
     let sender = key.public_key().derive_address();
+    let sender_str = sender.to_string();
     let balance = sui_query_retrying(|| async {
-        podseq_sui::settlement::sui_balance(SUI_RPC, &sender.to_string())
+        podseq_sui::settlement::sui_balance(SUI_RPC, &sender_str)
             .await
             .context("checking SUI balance")
     })
@@ -563,28 +612,13 @@ async fn preflight_sui_balance() -> Result<()> {
                 helper.display()
             );
         }
-        let args = run_budget::refill_helper_args(SUI_RPC, &sender.to_string(), balance);
-        let out = tokio::process::Command::new(&helper)
-            .args(&args)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .output()
-            .await
-            .context("running the faucet refill helper")?;
-        eprintln!(
-            "faucet refill: {} {}",
-            out.status,
-            String::from_utf8_lossy(&out.stdout).trim()
-        );
-        if !out.status.success() {
-            bail!(
-                "faucet refill helper failed: {} {}",
-                out.status,
-                String::from_utf8_lossy(&out.stderr).trim()
-            );
-        }
+        let args = run_budget::refill_helper_args(SUI_RPC, &sender_str, balance);
+        println!("e2e: SUI balance before refill = {balance} MIST (run budget {budget})");
+        run_refill_helper(&helper, &args).await?;
+        confirm_refilled_balance(&sender_str, budget, balance).await?;
+    } else {
+        println!("e2e: SUI balance = {balance} MIST (run budget {budget})");
     }
-    println!("e2e: SUI balance = {balance} MIST (run budget {budget})");
     Ok(())
 }
 

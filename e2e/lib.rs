@@ -1003,6 +1003,72 @@ pub mod abi {
     }
 }
 
+/// L2-side decode of the carrier predeploy's `Carried` event, so the carrier
+/// drill can verify the exact submitted bytes were recorded on the L2.
+///
+/// The event is `Carried(uint256 indexed nonce, bytes data)`: the nonce rides
+/// in `topics`, and `data` is the ABI encoding of the tuple `(bytes)` — a
+/// 32-byte offset word (0x20 for this event's single dynamic argument), a
+/// 32-byte length word, the payload, right-padding. The 2026-12-13 scheduled
+/// e2e run failed its first-ever carrier drill because the decoder read event
+/// data as a bare `bytes` argument ([length][payload]) and so consumed the
+/// offset word's low byte as the length.
+pub mod carrier {
+    /// `keccak256("Carried(uint256,bytes)")` — topic0 of the event. Pinned by
+    /// a unit test against alloy's `keccak256`.
+    pub const CARRIED_EVENT_TOPIC: &str =
+        "0x336c13d9a592714de1d90d893e0554c103e6e4663fda044826a04e4b7069551d";
+
+    /// True when `data_hex` ABI-decodes, as the `Carried` event's data tuple
+    /// `(bytes)`, to exactly `expected`. Strict on the tuple shape: the offset
+    /// word must be 0x20, the payload must sit at word 2, and its length must
+    /// equal `expected`.
+    pub fn carried_log_data_matches(data_hex: &str, expected: &[u8]) -> bool {
+        let Ok(bytes) = hex::decode(data_hex.trim_start_matches("0x")) else {
+            return false;
+        };
+        let Some(head) = bytes.get(..64) else {
+            return false;
+        };
+        // Word 0: the payload-section offset — 0x20 for this event's single
+        // dynamic argument. Its presence is what makes event data a tuple
+        // encoding rather than a bare `bytes` argument.
+        if head[..31].iter().any(|&b| b != 0) || head[31] != 32 {
+            return false;
+        }
+        let Some(len_bytes) = head[56..64].try_into().ok() else {
+            return false;
+        };
+        let len = u64::from_be_bytes(len_bytes) as usize;
+        let Some(payload) = bytes.get(64..64usize.saturating_add(len)) else {
+            return false;
+        };
+        payload == expected
+    }
+
+    /// Classifies one `eth_getLogs` entry against the expected carried bytes:
+    /// `(data_matched, is_carried_topic)`. Entries that are not
+    /// `Carried`-topic logs at all report `(false, false)` — the drill counts
+    /// only Carried-topic logs against its data expectations.
+    pub fn carried_log_entry_matches(entry: &serde_json::Value, expected: &[u8]) -> (bool, bool) {
+        let Some(topic0) = entry
+            .get("topics")
+            .and_then(|t| t.get(0))
+            .and_then(|t| t.as_str())
+        else {
+            return (false, false);
+        };
+        if !topic0.eq_ignore_ascii_case(CARRIED_EVENT_TOPIC) {
+            return (false, false);
+        }
+        let matched = entry
+            .get("data")
+            .and_then(|d| d.as_str())
+            .is_some_and(|d| carried_log_data_matches(d, expected));
+        (matched, true)
+    }
+}
+
 /// Minimal JSON-RPC client for the L2 (Reth) HTTP endpoint.
 pub mod eth {
     use alloy_primitives::{Address, U256};
@@ -1689,6 +1755,176 @@ mod tests {
         assert!(
             annotation.contains("faucet did not pay after 3 attempts"),
             "the cause survives the flattening: {annotation}"
+        );
+    }
+
+    // --- carrier drill log decode (2026-12-13 CI failure) ---
+
+    /// What Reth actually returns in `data` for
+    /// `Carried(uint256 indexed nonce, bytes data)` with payload deadbeef:
+    /// the tuple encoding — offset word 0x20, length word 4, payload
+    /// right-padded to a full word.
+    const REAL_CARRIED_DATA_4B: &str = concat!(
+        "0x0000000000000000000000000000000000000000000000000000000000000020",
+        "0000000000000000000000000000000000000000000000000000000000000004",
+        "deadbeef00000000000000000000000000000000000000000000000000000000"
+    );
+
+    #[test]
+    fn carried_log_data_matches_the_real_event_shape() {
+        assert!(super::carrier::carried_log_data_matches(
+            REAL_CARRIED_DATA_4B,
+            &[0xde, 0xad, 0xbe, 0xef]
+        ));
+    }
+
+    #[test]
+    fn carried_log_data_matches_a_full_word_payload() {
+        let payload = [0xde_u8; 32];
+        let mut raw = vec![0_u8; 31];
+        raw.push(32);
+        raw.extend_from_slice(&[0_u8; 31]);
+        raw.push(32);
+        raw.extend_from_slice(&payload);
+        let data = format!("0x{}", hex::encode(raw));
+        assert!(super::carrier::carried_log_data_matches(&data, &payload));
+    }
+
+    #[test]
+    fn carried_log_data_matches_an_empty_payload() {
+        // offset word 0x20, length word 0 — 64 bytes, no payload word.
+        let data = concat!(
+            "0x0000000000000000000000000000000000000000000000000000000000000020",
+            "0000000000000000000000000000000000000000000000000000000000000000"
+        );
+        assert!(super::carrier::carried_log_data_matches(data, &[]));
+    }
+
+    #[test]
+    fn carried_log_data_rejects_a_wrong_payload() {
+        assert!(!super::carrier::carried_log_data_matches(
+            REAL_CARRIED_DATA_4B,
+            &[0xde, 0xad, 0xbe, 0xef, 0x00]
+        ));
+        assert!(!super::carrier::carried_log_data_matches(
+            REAL_CARRIED_DATA_4B,
+            &[0xde, 0xad, 0xbe, 0xee]
+        ));
+    }
+
+    #[test]
+    fn carried_log_data_rejects_a_length_mismatch() {
+        // Same shape, length word claims 5: the padded payload slice has no
+        // fifth byte.
+        let data = concat!(
+            "0x0000000000000000000000000000000000000000000000000000000000000020",
+            "0000000000000000000000000000000000000000000000000000000000000005",
+            "deadbeef00000000000000000000000000000000000000000000000000000000"
+        );
+        assert!(!super::carrier::carried_log_data_matches(
+            data,
+            &[0xde, 0xad, 0xbe, 0xef]
+        ));
+    }
+
+    #[test]
+    fn carried_log_data_rejects_the_bare_bytes_encoding() {
+        // The shape the pre-fix decoder assumed — [length][payload] with no
+        // offset word — is not what an event data tuple encodes; it must not
+        // match (regression pin for the 2026-12-13 drill failure).
+        let data = concat!(
+            "0x0000000000000000000000000000000000000000000000000000000000000004",
+            "deadbeef00000000000000000000000000000000000000000000000000000000"
+        );
+        assert!(!super::carrier::carried_log_data_matches(
+            data,
+            &[0xde, 0xad, 0xbe, 0xef]
+        ));
+    }
+
+    #[test]
+    fn carried_log_data_rejects_a_foreign_offset_word() {
+        // Offset pointing past the payload section: not this event's encoding.
+        let data = concat!(
+            "0x0000000000000000000000000000000000000000000000000000000000000040",
+            "0000000000000000000000000000000000000000000000000000000000000004",
+            "deadbeef00000000000000000000000000000000000000000000000000000000"
+        );
+        assert!(!super::carrier::carried_log_data_matches(
+            data,
+            &[0xde, 0xad, 0xbe, 0xef]
+        ));
+    }
+
+    #[test]
+    fn carried_log_data_rejects_short_and_non_hex_input() {
+        assert!(!super::carrier::carried_log_data_matches(
+            "0xdeadbeef",
+            &[0xde]
+        ));
+        assert!(!super::carrier::carried_log_data_matches("", &[]));
+        assert!(!super::carrier::carried_log_data_matches("zz", &[]));
+    }
+
+    #[test]
+    fn carried_event_topic_is_pinned() {
+        assert_eq!(
+            super::carrier::CARRIED_EVENT_TOPIC,
+            alloy_primitives::keccak256("Carried(uint256,bytes)".as_bytes()).to_string()
+        );
+    }
+
+    fn carried_entry(topic: Option<&str>, data: &str) -> serde_json::Value {
+        let mut entry = serde_json::json!({ "data": data });
+        if let Some(t) = topic {
+            entry["topics"] = serde_json::json!([t, "0x02"]);
+        }
+        entry
+    }
+
+    #[test]
+    fn carried_log_entry_matches_a_real_entry() {
+        let entry = carried_entry(
+            Some(super::carrier::CARRIED_EVENT_TOPIC),
+            REAL_CARRIED_DATA_4B,
+        );
+        assert_eq!(
+            super::carrier::carried_log_entry_matches(&entry, &[0xde, 0xad, 0xbe, 0xef]),
+            (true, true)
+        );
+    }
+
+    #[test]
+    fn carried_log_entry_reports_a_carried_topic_with_wrong_data() {
+        let entry = carried_entry(
+            Some(super::carrier::CARRIED_EVENT_TOPIC),
+            "0xdeadbeef00000000000000000000000000000000000000000000000000000000",
+        );
+        assert_eq!(
+            super::carrier::carried_log_entry_matches(&entry, &[0xde, 0xad, 0xbe, 0xef]),
+            (false, true)
+        );
+    }
+
+    #[test]
+    fn carried_log_entry_skips_foreign_topics_and_shapeless_entries() {
+        let other_topic = carried_entry(
+            Some("0x0000000000000000000000000000000000000000000000000000000000000001"),
+            REAL_CARRIED_DATA_4B,
+        );
+        assert_eq!(
+            super::carrier::carried_log_entry_matches(&other_topic, &[0xde, 0xad, 0xbe, 0xef]),
+            (false, false)
+        );
+        let no_topics = carried_entry(None, REAL_CARRIED_DATA_4B);
+        assert_eq!(
+            super::carrier::carried_log_entry_matches(&no_topics, &[0xde, 0xad, 0xbe, 0xef]),
+            (false, false)
+        );
+        let no_data = serde_json::json!({ "topics": [super::carrier::CARRIED_EVENT_TOPIC] });
+        assert_eq!(
+            super::carrier::carried_log_entry_matches(&no_data, &[0xde, 0xad, 0xbe, 0xef]),
+            (false, true)
         );
     }
 }
