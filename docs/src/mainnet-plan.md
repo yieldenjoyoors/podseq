@@ -1,0 +1,76 @@
+# Podseq mainnet plan
+
+Holding document: the path from the current testnet posture to a production
+mainnet launch. Every scheduled session reads this file and must advance at
+least one open item (or a named dependency of one) per run; stalled items are
+flagged in review. Dates are commitments, not estimates — slipping requires a
+written note in this file.
+
+| Phase | Window | Exit criterion |
+|---|---|---|
+| 0 — Testnet stabilization | 2026-12-14 → 2026-12-31 | 5 consecutive green scheduled e2e-full runs |
+| 1 — Soak & operations | 2027-01-01 → 2027-01-31 | 14-day continuous soak with drills, zero unrecoverable incidents |
+| 2 — Production readiness | 2027-02-01 → 2027-02-28 | Security-review blockers closed; mainnet deploy procedure rehearsed |
+| 3 — Mainnet launch | 2027-03-01 → 2027-03-31 | Chain live on Sui mainnet, first integrations onboarded |
+
+## Phase 0 — Testnet stabilization (now)
+
+- [ ] Adjudicate the carrier-drill fix (`aef82a7`): the next scheduled e2e-full
+      must pass the carrier leg for the first time.
+- [ ] Clear the dependabot wave (#84–#89: fuzz alloy 2.8.0 family, serde_json,
+      minor group) — merge or dismiss with written rationale.
+- [ ] 5 consecutive green scheduled e2e-full runs (funding, compose-up, DA leg,
+      forced-inclusion drill, carrier drill, settle — the whole pipeline).
+- [ ] Record loadgen baseline numbers (throughput, latency percentiles) in
+      docs; re-run after each sequencer change that could move them.
+- [ ] Long-run fuzz campaigns clean on every shipped target (DA wire,
+      settlement deadline, rotation state machine, tracker gate, settle
+      routing, block-integrity gate, carrier decode when fuzzed).
+
+## Phase 1 — Soak & operations (January 2027)
+
+- [ ] 14-day continuous testnet soak: sequencer + full node running
+      uninterrupted; daily rotation drill; weekly halt/recovery drill; every
+      incident post-mortemed in the session report.
+- [ ] Runbook v1 in docs: deploy, monitor, rotate keys, halt, recover —
+      written against the actual binaries and config surface, not plans.
+- [ ] Alerting wired: existing metrics (`podseq_settlement_abort_total`,
+      tracker-gate verdicts, DA publish lag, settle cursor age) mapped to
+      concrete alert rules with owners.
+- [ ] Upgrade ceremony rehearsal end-to-end on testnet: authorize → upgrade →
+      commit → activate via the chain-published package pointer, sequencer and
+      relayer following live.
+- [ ] Full-node deadline verification exercised against a deliberately
+      misbehaving settle path (drill, not just fuzz).
+
+## Phase 2 — Production readiness (February 2027)
+
+- [ ] Security review window: bridge + settlement + rotation Move packages,
+      sequencer crash paths, DA store, key custody (K4 custody design).
+      Findings triaged; blockers fixed before Phase 3.
+- [ ] Sui mainnet package deployment procedure written and rehearsed on
+      testnet: settlement, bridge, rotation — including the upgrade-cap
+      custody handoff.
+- [ ] Walrus mainnet storage: client config against mainnet nodes, blob
+      lifecycle + cost model documented.
+- [ ] Operator infrastructure: production hosts, key custody per the K4
+      design, backup/restore drill executed.
+- [ ] Docs: getting-started, operator guide, and network reference gain
+      mainnet sections.
+
+## Phase 3 — Mainnet launch (March 2027)
+
+- [ ] Deploy the package suite on Sui mainnet; bootstrap bridge predeploys.
+- [ ] Sequencer live with forced inclusion exercised on mainnet from day one.
+- [ ] Two-week heightened operations: daily public health report, rollback
+      posture rehearsed, on-call rotation staffed.
+- [ ] First integrations onboarded (DEX + launchpad track).
+
+## Standing directives (every session)
+
+1. Scheduled CI is the arbiter: each session verifies the latest scheduled
+   e2e-full result and triages any red before new work.
+2. Dependabot PRs never accumulate: merge or dismiss-with-rationale within a
+   day of opening.
+3. Nothing merges without the full gate; nothing merges with a red scheduled
+   run whose cause is not understood and noted.
