@@ -15,17 +15,28 @@ written note in this file.
 
 ## Phase 0 — Testnet stabilization (now)
 
-- [ ] Adjudicate the carrier-drill fix (`aef82a7`): the next scheduled e2e-full
-      must pass the carrier leg for the first time.
+- [x] Adjudicate the carrier-drill fix (`aef82a7`): the first green scheduled
+      e2e-full run landed 2026-12-14 (run 49424570596 on `49bf592`) with the
+      carrier leg passing end to end.
 - [ ] Clear the dependabot wave (#84–#89: fuzz alloy 2.8.0 family, serde_json,
-      minor group) — merge or dismiss with written rationale.
+      minor group) — replicated on one branch (`deps/alloy-2.8.0-wave`), gated
+      clean (clippy/tests/move/crap 0-regressed/fuzz build), committed to local
+      main; PRs stay open until the queued push lands (default-branch push
+      blocked the night of 2026-12-15; push verbatim, close the six PRs with
+      the landing SHA, delete the branch).
 - [ ] 5 consecutive green scheduled e2e-full runs (funding, compose-up, DA leg,
       forced-inclusion drill, carrier drill, settle — the whole pipeline).
-- [ ] Record loadgen baseline numbers (throughput, latency percentiles) in
+      Count: 1 (2026-12-14 scheduled run).
+- [x] Record loadgen baseline numbers (throughput, latency percentiles) in
       docs; re-run after each sequencer change that could move them.
-- [ ] Long-run fuzz campaigns clean on every shipped target (DA wire,
+      Baseline recorded in `e2e/README.md` (Loadgen baseline section) from the
+      2026-12-14 scheduled run.
+- [x] Long-run fuzz campaigns clean on every shipped target (DA wire,
       settlement deadline, rotation state machine, tracker gate, settle
-      routing, block-integrity gate, carrier decode when fuzzed).
+      routing, block-integrity gate, carrier decode when fuzzed). 2026-12-15
+      campaign on the wave-branch tree: all nine targets exit 0 — four hit the
+      full 60M-exec budget, five the 45-minute cap (exit_sign is ECDSA-bound
+      at ~1M execs); zero new crash artifacts.
 
 ## Phase 1 — Soak & operations (January 2027)
 
