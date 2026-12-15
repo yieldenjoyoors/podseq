@@ -209,3 +209,38 @@ was the 2026-12-03 funding failure's only symptom). The CI job
 uploads the directory as the `e2e-fullstack-evidence` artifact on every run, so
 a red or timed-out job is diagnosable from the artifact even when the job log
 is not readable.
+
+## Loadgen baseline
+
+The full-stack test ends with a bounded load phase (`e2e/loadgen.rs`): 1-wei
+transfers at 25 tps for 20 s, each submission polled to its inclusion receipt
+within a 30 s timeout. The phase gates structural regressions in the test
+itself: nothing may fail, at least 80% of submissions must land, p95 inclusion
+latency must stay under 30 s, and included tps must hold at 5 or above. This
+section records where the numbers actually sit, so a sequencer change that
+moves them is visible against a fixed reference instead of only against the
+loose bounds.
+
+Baseline, scheduled run of 2026-12-14 on `main` at `49bf592`
+(run [49424570596](https://github.com/yieldenjoyoors/podseq/actions/runs/49424570596),
+job `e2e (full stack)`):
+
+```text
+e2e: load phase — 25 tps for 20 s
+e2e: load — submitted 487 included 487 failed 0 tps 23.3 p50 10191 ms p95 19064 ms max 20035 ms
+```
+
+How to read it:
+
+- Included tps counts inclusions over the wall time, and the run window closes
+  before the last submissions confirm, so 23.3 against the 25 target is the
+  tail falling outside the window, not a shortfall: 487 of 487 landed, none
+  failed.
+- Latency measures submit to receipt observation, and the receipt poll runs in
+  passes, so the percentiles include the poll cadence on top of block cadence.
+  When the numbers move, check block time and pool admission first.
+
+Re-run rule (from the mainnet plan): after any sequencer change that could
+move block cadence, pool admission, or receipt polling, compare the new
+scheduled-run load line against this section. Move the baseline only in a
+commit that names the new run id.
