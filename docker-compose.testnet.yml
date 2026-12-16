@@ -51,3 +51,9 @@ services:
       # Override the image default with the testnet config. Read-write: a
       # first-start settlement deploy persists the deployed IDs into it.
       - ./docker/podseq.testnet.toml:/etc/podseq/podseq.toml
+
+  prometheus:
+    container_name: prometheus-testnet
+    # Loopback only: the UI has no auth of its own.
+    ports:
+      - "127.0.0.1:9090:9090"

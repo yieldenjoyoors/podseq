@@ -33,6 +33,13 @@ services:
     depends_on:
       - publisher
 
+  prometheus:
+    container_name: prometheus-mainnet
+    # Loopback only: the UI has no auth of its own. Host port shifted +100
+    # like the rest of this stack, so both stacks can run monitoring at once.
+    ports:
+      - "127.0.0.1:9190:9090"
+
   # ---------------------------------------------------------------------------
   # Private authenticated Walrus publisher (required on mainnet; there is no
   # public unauthenticated publisher). Built from source.

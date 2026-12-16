@@ -11,7 +11,8 @@ enabled = true       # default: false
 listen_addr = "0.0.0.0:9090"
 ```
 
-When `enabled = false`, no HTTP server is started.
+When `enabled = false`, no HTTP server is started. The compose configs in
+`docker/` ship it enabled, so the monitoring profile works without edits.
 
 ## Endpoints
 
@@ -92,6 +93,35 @@ endpoint. Three states are worth a page:
 the 10-minute margin while settlement stays stuck, so it separates a fresh
 deadline miss from a chain that has been halted for hours.
 
+The committed ruleset is `docker/prometheus-rules.yml`, checked by
+`promtool check rules` in CI. It covers every page-worthy state in this
+document: the verification verdicts from this section, plus the DA and
+gas-funding signals from the sections below. Each alert carries a `severity`
+and an `owner` label. The verification verdicts are `full-node-ops` (they
+fire on a node reading Sui and Walrus on its own); DA and gas-funding alerts
+are `sequencer-ops`.
+
+| Alert | Severity | Fires when |
+| ------------------------------------------- | -------- | ------------------------------------------------------------- |
+| `PodseqSettlementStalled` | critical | `podseq_settlement_height` flat for 10 min |
+| `PodseqForceInclusionHalt` | critical | the deadline verdict leaves active: 2 halted, 3 violated |
+| `PodseqDeadlineOverdueDeep` | critical | overdue past the 10-minute window for 10 min |
+| `PodseqStateRootMismatch` | critical | a settled root disagrees with local execution or the anchor |
+| `PodseqBlockGateLatched` | critical | a settled block fails the integrity gate |
+| `PodseqTargetDown` | critical | the metrics endpoint stops answering for 5 min |
+| `PodseqGasTopupsStalled` | critical | balance under the floor with no top-ups for an hour |
+| `PodseqSettlementAborting` | warning | the contract refused a settle call |
+| `PodseqDaPublishErrors` | warning | Walrus publish attempts failing |
+| `PodseqSettlementKeyLow` | warning | settlement key under the 500 SUI floor for 30 min |
+| `PodseqDeadlineMonitorBlind` | warning | deadline verdict stuck at read-error (4) for 5 min |
+| `PodseqStateRootMonitorBlind` | warning | state-root verdict stuck at read-error (4) for 5 min |
+| `PodseqDeadlineMonitorDisabled` | warning | deadline verdict stuck at 0 on a node meant to verify |
+
+The `for` durations and window sizes match the prose above: a stall is judged
+on a 10-minute `changes()` window, a blind monitor gets 5 minutes to recover
+before paging, and the disabled-verdict alert waits 15 minutes because it
+usually means a config mistake, not an outage.
+
 ## Keeping the settlement key funded
 
 An empty settlement key stalls settlement, and on a full node that is
@@ -122,36 +152,18 @@ that grows under normal traffic means the rate defaults are too tight for real
 users. A request duration pinned near 30 s means Reth is the bottleneck, not
 the clients.
 
-Example rules:
-
-```yaml
-groups:
-  - name: podseq-full-node
-    rules:
-      - alert: PodseqSettlementStalled
-        expr: changes(podseq_settlement_height[10m]) == 0
-        for: 5m
-        labels:
-          severity: critical
-      - alert: PodseqForceInclusionHalt
-        expr: podseq_deadline_status >= 2
-        for: 1m
-        labels:
-          severity: critical
-      - alert: PodseqDeadlineMonitorBlind
-        expr: podseq_deadline_status == 4
-        for: 5m
-        labels:
-          severity: warning
-```
-
 ## Scraping
 
-```yaml
-scrape_configs:
-  - job_name: podseq
-    static_configs:
-      - targets: ["localhost:9090"]
+The compose files ship a `monitoring` profile. Prometheus scrapes the podseq
+endpoint over the compose network and loads the committed rules:
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.testnet.yml \
+  --profile monitoring up -d prometheus
 ```
 
-A pre-built Grafana dashboard config lives at `grafana/podseq-dashboard.json`.
+The scrape config is `docker/prometheus.yml`. The UI publishes on localhost
+only (no auth of its own): port 9090 on the testnet stack, 9190 on the
+mainnet stack, which shifts every host port by +100 so the two stacks can run
+monitoring at the same time. A pre-built Grafana dashboard config lives at
+`grafana/podseq-dashboard.json`.

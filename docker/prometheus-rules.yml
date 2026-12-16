@@ -1,0 +1,144 @@
+# Podseq alert rules.
+#
+# The executable form of the "Alerting on sequencer failure" and funding
+# sections of docs/src/metrics.md. Checked in CI with `promtool check rules`
+# and loaded by docker/prometheus.yml (compose monitoring profile).
+#
+# Owner labels: full-node-ops for the verification verdicts (they fire on a
+# full node reading Sui and Walrus on its own), sequencer-ops for the signals
+# only the sequencer's own deployment can act on (DA publisher, gas funding).
+
+groups:
+  - name: podseq-full-node
+    rules:
+      - alert: PodseqTargetDown
+        expr: up{job="podseq"} == 0
+        for: 5m
+        labels:
+          severity: critical
+          owner: full-node-ops
+        annotations:
+          summary: podseq metrics endpoint unreachable
+          description: The podseq process serving this Prometheus has been down for 5 minutes. Every other rule in this file is blind while it is down.
+
+      - alert: PodseqSettlementStalled
+        expr: changes(podseq_settlement_height[10m]) == 0
+        for: 5m
+        labels:
+          severity: critical
+          owner: full-node-ops
+        annotations:
+          summary: settlement has not advanced for 10 minutes
+          description: podseq_settlement_height is flat. Blocks may still build over p2p, but nothing settles, so nothing finalizes.
+
+      - alert: PodseqForceInclusionHalt
+        expr: podseq_deadline_status >= 2
+        for: 1m
+        labels:
+          severity: critical
+          owner: full-node-ops
+        annotations:
+          summary: force-inclusion deadline gate is not active
+          description: podseq_deadline_status is {{ $value }}. 2 is the correct halt (the oldest forced transaction blew its deadline; include it to end the halt), 3 means settlement ran past an expired deadline, which is a broken settle gate.
+
+      - alert: PodseqDeadlineOverdueDeep
+        expr: podseq_deadline_overdue_seconds > 600
+        for: 10m
+        labels:
+          severity: critical
+          owner: full-node-ops
+        annotations:
+          summary: chain halted more than 10 minutes past a deadline
+          description: podseq_deadline_overdue_seconds separates a fresh deadline miss from a chain that has been halted for a long time. Past the 10-minute window the forced-exit path unlocks on-chain.
+
+      - alert: PodseqDeadlineMonitorBlind
+        expr: podseq_deadline_status == 4
+        for: 5m
+        labels:
+          severity: warning
+          owner: full-node-ops
+        annotations:
+          summary: deadline monitor cannot read Sui
+          description: podseq_deadline_status is 4, meaning Sui reads keep failing. The node keeps applying blocks but nothing is verifying them.
+
+      - alert: PodseqDeadlineMonitorDisabled
+        expr: podseq_deadline_status == 0
+        for: 15m
+        labels:
+          severity: warning
+          owner: full-node-ops
+        annotations:
+          summary: deadline monitor is disabled on this node
+          description: podseq_deadline_status is 0, which on a node meant to verify means sui.inbox_id is unset. On a plain sequencer deployment this alert can be silenced.
+
+      - alert: PodseqStateRootMismatch
+        expr: podseq_state_root_status == 3
+        for: 1m
+        labels:
+          severity: critical
+          owner: full-node-ops
+        annotations:
+          summary: settled state root mismatch
+          description: A settled root disagrees with this node's own execution or the on-chain anchor. This is a provable sequencer failure, not a stall. Finalization is latched off and nothing self-heals; resolve the divergence before trusting this node or the exit queue.
+
+      - alert: PodseqStateRootMonitorBlind
+        expr: podseq_state_root_status == 4
+        for: 5m
+        labels:
+          severity: warning
+          owner: full-node-ops
+        annotations:
+          summary: state-root monitor cannot read Sui
+          description: podseq_state_root_status is 4, so verification reads keep failing and nothing is checking settled roots.
+
+      - alert: PodseqBlockGateLatched
+        expr: podseq_block_gate_status == 2
+        for: 1m
+        labels:
+          severity: critical
+          owner: full-node-ops
+        annotations:
+          summary: block integrity gate latched
+          description: A settled block failed the integrity checks (header/payload agreement, head chaining, or Reth's execution verdict). Like a state-root mismatch this is provable and does not self-heal. podseq_block_gate_rejections_total counts every rejection.
+
+      - alert: PodseqSettlementAborting
+        expr: increase(podseq_settlement_abort_total[15m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+          owner: full-node-ops
+        annotations:
+          summary: settlement contract refused a settle call
+          description: podseq_settlement_abort_total grew. A settle attempt was refused with a Move abort, and every refused retry burns gas. Check the sequencer's abort classification and the inbox deadline state.
+
+  - name: podseq-sequencer
+    rules:
+      - alert: PodseqDaPublishErrors
+        expr: increase(podseq_da_publish_errors_total[15m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+          owner: sequencer-ops
+        annotations:
+          summary: Walrus DA publish failures
+          description: podseq_da_publish_errors_total grew. Blocks keep building during a DA outage, but settlement starves until publishes recover.
+
+      - alert: PodseqSettlementKeyLow
+        expr: podseq_sui_gas_balance_mist < 500000000000
+        for: 30m
+        labels:
+          severity: warning
+          owner: sequencer-ops
+        annotations:
+          summary: settlement key below the 500 SUI gas floor
+          description: podseq_sui_gas_balance_mist is under the default floor. With sui.reserve_key_path configured the gas watcher refills; without one, settlement stalls once the key empties.
+
+      - alert: PodseqGasTopupsStalled
+        expr: podseq_sui_gas_balance_mist < 500000000000 and increase(podseq_gas_topups_total[1h]) == 0
+        for: 30m
+        labels:
+          severity: critical
+          owner: sequencer-ops
+        annotations:
+          summary: settlement key below floor and no refills happening
+          description: The balance is pinned below the floor while podseq_gas_topups_total is flat. The reserve is drained or the watcher is broken; this needs a human.

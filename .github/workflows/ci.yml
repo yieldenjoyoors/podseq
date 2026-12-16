@@ -108,6 +108,31 @@ jobs:
       - name: Smoke test the binary
         run: docker run --rm --entrypoint podseq podseq:ci --help
 
+  # The monitoring surface is config-only: validate the alert rules with the
+  # same promtool the pinned image ships, and the compose files with the same
+  # merge + schema rules a real `compose up` applies. No Rust toolchain needed.
+  promtool:
+    name: promtool / compose config
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check alert rules
+        run: >-
+          docker run --rm
+          -v "${{ github.workspace }}/docker/prometheus-rules.yml:/rules.yml:ro"
+          --entrypoint promtool prom/prometheus:v3.17.0 check rules /rules.yml
+
+      - name: Validate compose files
+        env:
+          # The mainnet override requires the publisher token at parse time;
+          # a placeholder is fine for schema validation.
+          WALRUS_PUBLISHER_AUTH_TOKEN: ci-schema-check
+        run: |
+          docker compose -f docker-compose.yml config -q
+          docker compose -f docker-compose.yml -f docker-compose.testnet.yml config -q
+          docker compose -f docker-compose.yml -f docker-compose.mainnet.yml config -q
+
   e2e:
     name: e2e (hermetic)
     runs-on: ubuntu-latest

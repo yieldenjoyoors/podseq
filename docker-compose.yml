@@ -72,6 +72,33 @@ services:
     restart: unless-stopped
 
   # ---------------------------------------------------------------------------
+  # Prometheus scraping podseq's metrics endpoint and evaluating the committed
+  # alert rules (docker/prometheus-rules.yml). Opt-in, so the default stack is
+  # untouched:
+  #
+  #   docker compose -f docker-compose.yml -f docker-compose.testnet.yml \
+  #     --profile monitoring up -d prometheus
+  #
+  # The UI port is published per override file (host ports differ per stack).
+  # Alert rules are checked in CI with `promtool check rules`.
+  # ---------------------------------------------------------------------------
+
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    profiles: ["monitoring"]
+    depends_on:
+      podseq:
+        condition: service_started
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=15d
+    volumes:
+      - ./docker/prometheus.yml:/etc/prometheus/prometheus.yml:ro,z
+      - ./docker/prometheus-rules.yml:/etc/prometheus/prometheus-rules.yml:ro,z
+      - prometheus-data:/prometheus
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
   # Blockscout block explorer. Indexes blocks, transactions, contracts, and
   # token transfers from the local Reth node. Includes automatic contract
   # verification via Sourcify.
@@ -166,3 +193,4 @@ volumes:
   reth-data:
   blockscout-db:
   blockscout-logs:
+  prometheus-data:

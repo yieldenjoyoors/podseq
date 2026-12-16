@@ -31,3 +31,8 @@ key_path = "/secrets/sui.key"
 block_time_ms = 2000
 
 mode = "sequencer"
+
+[metrics]
+# Serves the Prometheus endpoint on the compose network (see the monitoring
+# profile in docker-compose.yml and docker/prometheus.yml).
+enabled = true

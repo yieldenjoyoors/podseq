@@ -33,3 +33,10 @@ block_time_ms = 2000
 # genesis_hash = "0x..."
 
 mode = "sequencer"
+
+[metrics]
+# Serves the Prometheus endpoint on the compose network (see the monitoring
+# profile in docker-compose.yml and docker/prometheus.yml). No host port is
+# published; scrape podseq:9090 from inside the stack.
+enabled = true
+# listen_addr = "0.0.0.0:9090"
