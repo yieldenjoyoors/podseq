@@ -18,15 +18,19 @@ written note in this file.
 - [x] Adjudicate the carrier-drill fix (`aef82a7`): the first green scheduled
       e2e-full run landed 2026-12-14 (run 49424570596 on `49bf592`) with the
       carrier leg passing end to end.
-- [ ] Clear the dependabot wave (#84–#89: fuzz alloy 2.8.0 family, serde_json,
+- [x] Clear the dependabot wave (#84–#89: fuzz alloy 2.8.0 family, serde_json,
       minor group) — replicated on one branch (`deps/alloy-2.8.0-wave`), gated
-      clean (clippy/tests/move/crap 0-regressed/fuzz build), committed to local
-      main; PRs stay open until the queued push lands (default-branch push
-      blocked the night of 2026-12-15; push verbatim, close the six PRs with
-      the landing SHA, delete the branch).
+      clean (clippy/tests/move/crap 0-regressed/fuzz build), landed as
+      `4a64845` (pushed 2026-12-15). All six PRs closed as superseded with the
+      landing SHA; branch deleted. The push-tip CI run on `8232c48`
+      (49443454638) is green job-for-job, including the full-stack e2e leg on
+      the bumped tree — the wave carries its own acceptance evidence.
 - [ ] 5 consecutive green scheduled e2e-full runs (funding, compose-up, DA leg,
       forced-inclusion drill, carrier drill, settle — the whole pipeline).
-      Count: 1 (2026-12-14 scheduled run).
+      Count: 1 (2026-12-14 scheduled run). The 2026-12-15 scheduled instance
+      had not fired by 2026-12-16 02:00 UTC; recent schedule runs fire 15–18 h
+      past their nominal cron (GitHub drift). Next session re-checks; the
+      push-tip run on the same tree is green in the meantime.
 - [x] Record loadgen baseline numbers (throughput, latency percentiles) in
       docs; re-run after each sequencer change that could move them.
       Baseline recorded in `e2e/README.md` (Loadgen baseline section) from the
@@ -47,7 +51,11 @@ written note in this file.
       written against the actual binaries and config surface, not plans.
 - [ ] Alerting wired: existing metrics (`podseq_settlement_abort_total`,
       tracker-gate verdicts, DA publish lag, settle cursor age) mapped to
-      concrete alert rules with owners.
+      concrete alert rules with owners. (Started 2026-12-16: a committed
+      ruleset, `docker/prometheus-rules.yml`, with its scrape config and a
+      `monitoring` compose profile, is queued on `ops/alert-rules`, promtool-
+      checked in CI; owner labels assigned per signal class. Left unticked
+      until a soak run exercises the rules against a live stack.)
 - [ ] Upgrade ceremony rehearsal end-to-end on testnet: authorize → upgrade →
       commit → activate via the chain-published package pointer, sequencer and
       relayer following live.
