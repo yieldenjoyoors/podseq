@@ -106,6 +106,26 @@ edit it after an upgrade. Verify: `podseq_package_pointer_changes_total`
 increments once on the first settle after activation, and settling continues
 through the upgrade.
 
+### Settlement aborting
+
+`PodseqSettlementAborting` fires when the contract refuses a settle
+(`podseq_settlement_abort_total` rising). The abort class is in the
+sequencer log's settle error line, and the classes are not equally serious:
+
+- `E_DEADLINE_EXCEEDED` — a settle reached the contract past a live
+  forced-inclusion deadline. The tracker gate exists to refuse those locally
+  before they cost gas; if one reaches the chain, capture the logs, the
+  settle cursor and recent gate verdicts, and escalate immediately — the
+  gate missed or skipped a deadline.
+- Duplicate / replayed-settle aborts — a settle cursor rewound or persisted
+  state regressed. Treat like a block-gate latch: preserve state, escalate,
+  do not restart blindly.
+- Anything else — capture the abort string and the block in question. A
+  single abort right after crash recovery is expected noise (late inclusion
+  of pre-crash entries is the designed path, and the halt drill exercises
+  exactly it); what matters is whether the counter advances once or keeps
+  climbing.
+
 ### Refilling the settlement key
 
 The sequencer auto-refills from the configured source when
