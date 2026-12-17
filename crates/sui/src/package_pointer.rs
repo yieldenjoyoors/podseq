@@ -15,25 +15,33 @@
 use crate::inbox::{InboxError, InboxTransport};
 use sui_sdk_types::Address;
 
-fn package_key_type_tag(package: Address) -> sui_sdk_types::TypeTag {
-    // StructTag's fields are private; the string form parses into the same
-    // canonical tag the Move module declares. The key type is defined by the
-    // ORIGIN package and survives upgrades untouched.
-    let tag: sui_sdk_types::StructTag = format!("{package}::settlement::PackageKey")
-        .parse()
-        .expect("static type tag");
-    sui_sdk_types::TypeTag::Struct(Box::new(tag))
+/// The raw dynamic-field key holding the active-package pointer — the
+/// stdlib `vector<u8>` type with the value below. A stdlib type is STABLE
+/// across package upgrades: a typed key like `settlement::PackageKey`
+/// re-addresses with the defining package, so the pointer the upgraded
+/// module writes lands under a different field than the one origin-package
+/// readers derive (found live 2026-12-17 — the typed pointer was invisible
+/// to every follower after the first upgrade).
+fn pointer_key_type_tag() -> sui_sdk_types::TypeTag {
+    sui_sdk_types::TypeTag::Vector(Box::new(sui_sdk_types::TypeTag::U8))
+}
+
+fn pointer_key_bcs() -> Vec<u8> {
+    // BCS of the `vector<u8>` key value — uleb128 length prefix + bytes. The
+    // node's dynamic-field derivation hashes the BCS-encoded key (the VM
+    // hands it the name's BCS), not the raw bytes.
+    bcs::to_bytes(&b"active_package_pointer".to_vec()).expect("bcs of a vector<u8> cannot fail")
 }
 
 /// Returns the dynamic-field object id holding the active-package pointer on
-/// the Registry; mirrors `settlement::package_key` (a unit key, zero BCS
-/// bytes).
+/// the Registry; mirrors `settlement::set_active_pointer` (raw
+/// `vector<u8>` key, BCS value b"active_package_pointer").
 #[must_use]
-pub fn package_pointer_field_id(registry: Address, package: Address) -> Address {
-    registry.derive_dynamic_child_id(&package_key_type_tag(package), &[])
+pub fn package_pointer_field_id(registry: Address) -> Address {
+    registry.derive_dynamic_child_id(&pointer_key_type_tag(), &pointer_key_bcs())
 }
 
-/// Decodes the active package id from raw `Field<PackageKey, address>` BCS.
+/// Decodes the active package id from raw `Field<vector<u8>, address>` BCS.
 ///
 /// # Errors
 ///
@@ -44,7 +52,7 @@ pub fn parse_pointer_field(field_bcs: &[u8]) -> Result<Address, InboxError> {
         #[allow(dead_code)]
         id: Address,
         #[allow(dead_code)]
-        name: (),
+        name: Vec<u8>,
         value: Address,
     }
     let field: FieldBcs = bcs::from_bytes(field_bcs)
@@ -56,17 +64,15 @@ pub fn parse_pointer_field(field_bcs: &[u8]) -> Result<Address, InboxError> {
 pub struct PackagePointerReader<T> {
     transport: T,
     registry: Address,
-    package: Address,
 }
 
 impl<T: InboxTransport> PackagePointerReader<T> {
-    /// Creates a reader for the Registry at `registry` under the ORIGIN
-    /// `package` (the id that defines `PackageKey`; never the upgraded one).
-    pub fn new(transport: T, registry: Address, package: Address) -> Self {
+    /// Creates a reader for the Registry at `registry`. The pointer field is
+    /// package-independent (raw stdlib key) — no origin id needed.
+    pub fn new(transport: T, registry: Address) -> Self {
         Self {
             transport,
             registry,
-            package,
         }
     }
 
@@ -81,7 +87,7 @@ impl<T: InboxTransport> PackagePointerReader<T> {
     pub async fn active_package(&self) -> Result<Option<Address>, InboxError> {
         match self
             .transport
-            .object_contents(&package_pointer_field_id(self.registry, self.package))
+            .object_contents(&package_pointer_field_id(self.registry))
             .await
         {
             Ok(bytes) => Ok(Some(parse_pointer_field(&bytes)?)),
@@ -149,20 +155,20 @@ mod tests {
         }
     }
 
-    /// Builds the on-chain `Field<PackageKey, address>` bytes with BCS on a
+    /// Builds the on-chain `Field<vector<u8>, address>` bytes with BCS on a
     /// mirror struct — never hand-rolled prefixes.
     fn pointer_field_bytes(active: Address) -> Vec<u8> {
         #[derive(serde::Serialize)]
         struct FieldBcs {
             id: Address,
-            name: (),
+            name: Vec<u8>,
             value: Address,
         }
         let mut uid = [0u8; 32];
         uid[0] = 0xAA;
         bcs::to_bytes(&FieldBcs {
             id: Address::new(uid),
-            name: (),
+            name: b"active_package_pointer".to_vec(),
             value: active,
         })
         .expect("mirror struct serializes")
@@ -170,10 +176,10 @@ mod tests {
 
     #[test]
     fn field_id_is_deterministic_and_registry_bound() {
-        let a = package_pointer_field_id(REGISTRY, PACKAGE);
-        let b = package_pointer_field_id(REGISTRY, PACKAGE);
+        let a = package_pointer_field_id(REGISTRY);
+        let b = package_pointer_field_id(REGISTRY);
         assert_eq!(a, b);
-        let other_registry = package_pointer_field_id(Address::new([0x56; 32]), PACKAGE);
+        let other_registry = package_pointer_field_id(Address::new([0x56; 32]));
         assert_ne!(a, other_registry);
     }
 
@@ -196,16 +202,16 @@ mod tests {
     async fn reader_returns_the_active_package() {
         let mut transport = MockTransport::default();
         transport.objects.insert(
-            package_pointer_field_id(REGISTRY, PACKAGE),
+            package_pointer_field_id(REGISTRY),
             pointer_field_bytes(ACTIVE),
         );
-        let reader = PackagePointerReader::new(transport, REGISTRY, PACKAGE);
+        let reader = PackagePointerReader::new(transport, REGISTRY);
         assert_eq!(reader.active_package().await.expect("read"), Some(ACTIVE));
     }
 
     #[tokio::test]
     async fn reader_treats_a_missing_pointer_as_none() {
-        let reader = PackagePointerReader::new(MockTransport::default(), REGISTRY, PACKAGE);
+        let reader = PackagePointerReader::new(MockTransport::default(), REGISTRY);
         assert_eq!(reader.active_package().await.expect("read"), None);
     }
 
@@ -217,7 +223,6 @@ mod tests {
                 ..MockTransport::default()
             },
             REGISTRY,
-            PACKAGE,
         );
         assert!(reader.active_package().await.is_err());
     }

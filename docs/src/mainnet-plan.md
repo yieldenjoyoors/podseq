@@ -62,9 +62,15 @@ written note in this file.
       `monitoring` compose profile, is queued on `ops/alert-rules`, promtool-
       checked in CI; owner labels assigned per signal class. Left unticked
       until a soak run exercises the rules against a live stack.)
-- [ ] Upgrade ceremony rehearsal end-to-end on testnet: authorize → upgrade →
+- [x] Upgrade ceremony rehearsal end-to-end on testnet: authorize → upgrade →
       commit → activate via the chain-published package pointer, sequencer and
-      relayer following live.
+      relayer following live. **Executed live 2026-12-17** — the rehearsal
+      itself caught two ceremony-breaking protocol shifts (single-output
+      Upgrade command; typed dynamic-field keys re-addressing per package)
+      plus the gas-floor jump; all three fixed and validated in the same run
+      (see `cap-rotation.md`, "Live upgrade rehearsal"). The sequencer/relayer
+      follower runs against the raw-key pointer from the same landing; the
+      January soak re-exercises it under continuous operation.
 - [x] Full-node deadline verification exercised against a deliberately
       misbehaving settle path (drill, not just fuzz). **Passed in scheduled
       CI 2026-12-17** (`41b640b` first red: harness compose-flag bug, fixed

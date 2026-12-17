@@ -9,6 +9,12 @@ module podseq::settlement {
     use podseq::inbox::{Self, Inbox};
     use podseq::rotation;
     use sui::dynamic_field as df;
+
+    /// Raw dynamic-field key holding the active-package pointer. A
+    /// `vector<u8>` (stdlib type) so the field identity is stable across
+    /// package upgrades — a typed key like `PackageKey` re-addresses with the
+    /// defining package (found live 2026-12-17).
+    const ACTIVE_POINTER_KEY: vector<u8> = b"active_package_pointer";
     use sui::object::{Self, UID};
     use sui::package;
     use sui::package::{UpgradeCap, UpgradeReceipt, UpgradeTicket};
@@ -575,6 +581,106 @@ module podseq::settlement {
             df::borrow_mut<UpgradeKey, UpgradeCap>(&mut registry.id, UpgradeKey {}),
             receipt,
         );
+    }
+
+    /// Consumes an upgrade receipt, finalizing the upgrade on the entombed
+    /// cap AND advancing the active-package pointer — in the same block as
+    /// the Upgrade command, so the pointer cannot name a package the block
+    /// didn't install.
+    ///
+    /// The receipt names the new id (`package::receipt_package`), which keeps
+    /// the ceremony a three-command PTB: authorize → Upgrade → this. The
+    /// Upgrade command produces a single result on current Sui — the
+    /// two-output shape (receipt + new id) this module was written against
+    /// does not exist on-chain any more, and a ceremony consuming
+    /// `NestedResult(1,1)` aborts with `SecondaryIndexOutOfBounds` (found
+    /// live 2026-12-17; the rehearsal caught it before mainnet).
+    public fun commit_and_activate_package_upgrade(
+        registry: &mut Registry,
+        ops: &rotation::OpsCap,
+        receipt: UpgradeReceipt,
+    ) {
+        rotation::assert_ops_cap(&registry.id, ops);
+        assert!(
+            df::exists_with_type<UpgradeKey, UpgradeCap>(&registry.id, UpgradeKey {}),
+            E_NO_UPGRADE_CAP,
+        );
+        let id = package::receipt_package(&receipt);
+        package::commit_upgrade(
+            df::borrow_mut<UpgradeKey, UpgradeCap>(&mut registry.id, UpgradeKey {}),
+            receipt,
+        );
+        let id = id.to_address();
+        if (df::exists<PackageKey>(&registry.id, PackageKey {})) {
+            *df::borrow_mut<PackageKey, address>(&mut registry.id, PackageKey {}) = id;
+        } else {
+            df::add(&mut registry.id, PackageKey {}, id);
+        };
+        event::emit(PackageActivated { id });
+    }
+
+    /// Advances the active-package pointer to `id` using a RAW dynamic field
+    /// (stdlib `vector<u8>` key) instead of the typed `PackageKey` one.
+    ///
+    /// Why the raw key: dynamic-field keys are hashed with their KEY TYPE,
+    /// and a struct's type identity includes the package that defines it —
+    /// after an upgrade, `settlement::PackageKey` re-addresses to the new
+    /// package, so a pointer written by the upgraded module lands under a
+    /// different key than the one origin-package readers derive (found live
+    /// 2026-12-17: the typed activate wrote a pointer the reader could never
+    /// see). A `vector<u8>` key is a stdlib type — stable across upgrades.
+    public fun set_active_pointer(registry: &mut Registry, ops: &rotation::OpsCap, id: address) {
+        rotation::assert_ops_cap(&registry.id, ops);
+        let key = ACTIVE_POINTER_KEY;
+        if (df::exists<vector<u8>>(&registry.id, key)) {
+            *df::borrow_mut<vector<u8>, address>(&mut registry.id, key) = id;
+        } else {
+            df::add(&mut registry.id, key, id);
+        };
+        event::emit(PackageActivated { id });
+    }
+
+    /// The active package id via the raw pointer, `none` while unset (the
+    /// configured origin id is active). The stable-key companion of
+    /// [`set_active_pointer`].
+    public fun active_pointer(registry: &Registry): Option<address> {
+        let key = ACTIVE_POINTER_KEY;
+        if (df::exists<vector<u8>>(&registry.id, key)) {
+            option::some(*df::borrow<vector<u8>, address>(&registry.id, key))
+        } else {
+            option::none()
+        }
+    }
+
+    /// Single-transaction future ceremony: commit the receipt AND advance the
+    /// raw pointer in the same block. Callable by any package carrying this
+    /// function (v3 on) — during an upgrade transaction the calls resolve
+    /// against the pre-upgrade version, so this bootstrap-safe variant is the
+    /// two-transaction flow (`append_upgrade_commands` + `set_active_pointer`);
+    /// once live, ceremonies collapse back into one PTB.
+    public fun commit_and_activate_pointer(
+        registry: &mut Registry,
+        ops: &rotation::OpsCap,
+        receipt: UpgradeReceipt,
+    ) {
+        rotation::assert_ops_cap(&registry.id, ops);
+        assert!(
+            df::exists_with_type<UpgradeKey, UpgradeCap>(&registry.id, UpgradeKey {}),
+            E_NO_UPGRADE_CAP,
+        );
+        let id = package::receipt_package(&receipt);
+        package::commit_upgrade(
+            df::borrow_mut<UpgradeKey, UpgradeCap>(&mut registry.id, UpgradeKey {}),
+            receipt,
+        );
+        let id = id.to_address();
+        let key = ACTIVE_POINTER_KEY;
+        if (df::exists<vector<u8>>(&registry.id, key)) {
+            *df::borrow_mut<vector<u8>, address>(&mut registry.id, key) = id;
+        } else {
+            df::add(&mut registry.id, key, id);
+        };
+        event::emit(PackageActivated { id });
     }
 
     /// Tightens the entombed cap's upgrade policy — the middle rung of the

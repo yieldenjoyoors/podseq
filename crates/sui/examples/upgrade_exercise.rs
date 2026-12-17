@@ -68,9 +68,14 @@ use sui_transaction_builder::{Function, ObjectInput, TransactionBuilder};
 
 /// Per-transaction wait for checkpoint inclusion.
 const TX_WAIT: Duration = Duration::from_secs(60);
-/// Gas budget for the no-simulation expected-abort probes (the stand-in
-/// budget the builder requires before the accumulator form strips it).
-const ABORT_BUDGET_MIST: u64 = 50_000_000;
+/// Budget cap for the expected-abort probe PTBs. Aborted transactions charge
+/// computation only (~1M MIST), but two constraints bracket the value: it
+/// must clear the node's minimum-transaction-budget rule (testnet raised the
+/// floor to ~1.07B MIST after the 2026-11-17 run — the old 50M cap started
+/// failing at RPC validation), and in accumulator-gas form the reservation is
+/// checked against the ADDRESS balance, so it must also fit under the funded
+/// amount.
+const ABORT_BUDGET_MIST: u64 = 1_700_000_000;
 /// The K2 settle gate ignores block timestamps when the inbox is drained.
 const NO_BLOCK_TS: u64 = 0;
 
@@ -543,13 +548,19 @@ async fn phase_upgrade(
     state_path: &Path,
     gas_csv: &Path,
     build_json: &str,
+    target_override: Option<String>,
 ) -> Result<()> {
     let mut state = load_state(state_path)?;
     let build = load_build(build_json)?;
+    // The Upgrade target is the id the entombed cap currently authorizes:
+    // the origin id before the first upgrade, the latest committed id after
+    // (the ticket's `package` — passing the origin id once a commit has
+    // landed aborts `PackageIDDoesNotMatch`).
+    let target = target_override.unwrap_or_else(|| state.package_id.clone());
     let outcome = upgrade_package(
         key_path,
         rpc_url,
-        &state.package_id,
+        &target,
         &state.registry_id,
         &state.ops_cap_id,
         build,
@@ -558,7 +569,7 @@ async fn phase_upgrade(
     .await?;
     println!(
         "upgraded {} -> {} (tx {})",
-        state.package_id, outcome.new_package_id, outcome.tx_digest
+        target, outcome.new_package_id, outcome.tx_digest
     );
     ceremony_row("upgrade_additive", rpc_url, &outcome.tx_digest, gas_csv).await?;
     state.upgraded_package_id = Some(outcome.new_package_id);
@@ -594,18 +605,16 @@ async fn phase_verify(
     })
     .await?;
 
-    // Live validation of the active-package pointer: the upgrade ceremony
-    // records the new id on the Registry in its own block, and the read
-    // model derives the dynamic-field id from the ORIGIN package. The
-    // pointer must name exactly the id the Upgrade command produced — this
-    // is what follower nodes repoint to without a config edit.
+    // Live validation of the active-package pointer: the ceremony's activate
+    // transaction records the new id on the Registry under a RAW stdlib
+    // dynamic-field key (stable across upgrades — a typed key re-addresses
+    // with the defining package and becomes invisible to readers, found live
+    // 2026-12-17). The pointer must name exactly the id the Upgrade command
+    // produced — this is what follower nodes repoint to without a config
+    // edit.
     let pointer = podseq_sui::package_pointer::PackagePointerReader::new(
         podseq_sui::inbox::SuiInboxTransport::new(rpc_url),
         registry,
-        state
-            .package_id
-            .parse()
-            .context("parsing origin package id")?,
     )
     .active_package()
     .await
@@ -637,7 +646,10 @@ async fn phase_verify(
         let clock = b.object(ObjectInput::shared(
             podseq_sui::deadline::SUI_CLOCK_ID,
             1,
-            true,
+            // settle_as takes the clock immutably (&Clock): a mutable pin
+            // fails the node's input check ("Mutable parameter provided,
+            // immutable parameter expected").
+            false,
         ));
         let blob = b.pure(&vec![1_u8, 2, 3, 4]);
         let height = b.pure(&1_u64);
@@ -687,7 +699,52 @@ async fn main() -> Result<()> {
             let build_json = args
                 .get(5)
                 .context("upgrade needs the v2 build json path")?;
-            phase_upgrade(&rpc_url, &key_path, &state_path, &gas_csv, build_json).await?;
+            let target = args.get(6).cloned(); // optional: the cap's authorized id
+            phase_upgrade(
+                &rpc_url,
+                &key_path,
+                &state_path,
+                &gas_csv,
+                build_json,
+                target,
+            )
+            .await?;
+        }
+        "activate" => {
+            // Recovery phase: advance the pointer when the upgrade tx
+            // committed but the activate tx could not run (e.g. the balance
+            // dipped under the reservation between the two transactions —
+            // seen live 2026-12-17). The new id comes from the upgrade tx's
+            // effects (the PackageWrite changed object) or the entombed cap's
+            // `package` field.
+            let new_id = args.get(5).context("activate needs the new package id")?;
+            let state = load_state(&state_path)?;
+            podseq_sui::settlement::activate_package_upgrade(
+                &key_path,
+                &rpc_url,
+                &state.package_id,
+                &state.registry_id,
+                &state.ops_cap_id,
+                new_id,
+            )
+            .await?;
+            println!("activated {new_id}");
+        }
+        "cap_pointer" => {
+            // Reads the entombed cap's `package` field (bytes 32..64 of the
+            // BCS contents) — the id the last committed upgrade installed.
+            // The companion of the `activate` recovery phase.
+            let state = load_state(&state_path)?;
+            let cap: Address = state.upgrade_cap_id.parse().context("parsing cap id")?;
+            let bytes =
+                podseq_sui::settlement::object_contents(&rpc_url, &cap, "entombed cap").await?;
+            println!(
+                "0x{}",
+                bytes[32..64]
+                    .iter()
+                    .map(|b| format!("{b:02X}"))
+                    .collect::<String>()
+            );
         }
         "verify" => {
             let module = args.get(5).context("verify needs the probe module name")?;

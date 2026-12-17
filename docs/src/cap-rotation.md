@@ -660,6 +660,49 @@ package's bytecode. The aborted attempts charge computation only — trying a
 gate and being wrong costs about a million MIST, which is what makes the
 ladder cheap to probe.
 
+### Live upgrade rehearsal (testnet, 2026-12-17)
+
+The full modern ceremony executed end to end against current testnet: fresh
+deploy + entombment, `restrict_package_upgrades` (additive), both expected-abort
+probes, a real additive upgrade, and the chain-published pointer advanced and
+read back by the node's reader. Three protocol-era findings the run pinned —
+each would have broken mainnet upgrades:
+
+- **The `Upgrade` command produces a single output now.** The ceremony as
+  written consumed `NestedResult(1,1)` (the new package id) and aborted
+  `SecondaryIndexOutOfBounds` on-chain — in simulation AND in execution; it
+  was not a dry-run artifact. The ceremony is a two-transaction bootstrap
+  flow (authorize → Upgrade → `commit_package_upgrade` in tx 1, calling only
+  origin-package functions; `set_active_pointer` with the id from tx 1's
+  effects in tx 2). `commit_and_activate_pointer` (v3+) restores the
+  single-transaction pointer advance for all future upgrades — callable in
+  the tx that installs it, because by then it exists in the pre-upgrade
+  version.
+- **Typed dynamic-field keys re-address with the defining package.** The
+  pointer written by the upgraded module's `activate_package` landed under
+  `{new}::settlement::PackageKey` while every reader derived
+  `{origin}::settlement::PackageKey` — invisible to all followers. The
+  pointer now uses a raw stdlib `vector<u8>` key (`set_active_pointer` /
+  `active_pointer`, constant `active_package_pointer`), stable across
+  upgrades; the Rust reader mirrors it.
+- **The gas floor jumped to ~1.071B MIST minimum per transaction** (was
+  ~1M MIST computation in 2026-11): aborted upgrade probes now cost ~1.07
+  SUI each, the old 50M budgets fail RPC validation, and the accumulator-gas
+  reservation is checked against the ADDRESS balance, not a coin. Budget
+  constants (`UPGRADE_BUDGET_MIST` 1.3B, `ACTIVATE_BUDGET_MIST` 1.1B) encode
+  the measured numbers.
+
+Also fixed en route: the drill's compose `--profile` flag position (unknown
+flag on CI), stale local build artifacts producing
+`VM_VERIFICATION_OR_DESERIALIZATION_ERROR` on publish (rebuild before
+deploy), and the Clock input in the post-upgrade settle probe pinned mutable
+when `settle_as` takes it immutably.
+
+Gas ladder deltas vs the 2026-11-17 table: `restrict` 1.000596 (was
+1.000324), abort probes 1.0717 (was ~1.0007-1.53), the real upgrade 1.2568
+net (was 1.6637 — storage pricing shifted; still storage-dominated),
+post-upgrade `settle_as` 1.0000 (unchanged floor).
+
 ### Gas (Sui testnet, live execution)
 
 Measured by executing the node's real PTBs against testnet

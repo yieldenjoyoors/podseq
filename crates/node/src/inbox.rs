@@ -422,28 +422,29 @@ fn decode_tx_bytes(hex_bytes: &str) -> Result<Vec<u8>, TrackerError> {
 /// active package id (`settlement::activate_package`, advanced in the
 /// upgrade ceremony's own block) so Move calls repoint without a config edit
 /// per node per upgrade. Present only when `sui.follow_package_pointer` is
-/// on and both the Registry and the ORIGIN package id are configured — the
-/// key type is defined by the origin package, so the derived field id stays
-/// stable across upgrades.
+/// on and the Registry id is configured — the pointer field is
+/// package-independent (raw stdlib `vector<u8>` key, stable across
+/// upgrades).
 pub struct PointerFollow {
     reader: podseq_sui::package_pointer::PackagePointerReader<podseq_sui::inbox::SuiInboxTransport>,
 }
 
 impl PointerFollow {
     /// Assembles the follower from config; `None` keeps the configured
-    /// package id (follow disabled, or an id missing).
+    /// package id (follow disabled, or the Registry id missing).
     #[must_use]
     pub fn from_config(sui: &SuiConfig) -> Option<Self> {
         if !sui.follow_package_pointer {
             return None;
         }
         let registry: Address = sui.registry_id.as_deref()?.parse().ok()?;
-        let package: Address = sui.settlement_package_id.as_deref()?.parse().ok()?;
+        // The pointer field is package-independent (raw stdlib key) — the
+        // configured settlement_package_id is only the fallback when no
+        // pointer is on chain.
         Some(Self {
             reader: podseq_sui::package_pointer::PackagePointerReader::new(
                 podseq_sui::inbox::SuiInboxTransport::new(&sui.rpc_url),
                 registry,
-                package,
             ),
         })
     }
@@ -2454,12 +2455,12 @@ mod tests {
         };
         assert!(PointerFollow::from_config(&sui).is_none());
 
-        // Missing package id: no follower — the field key TYPE is defined by
-        // the origin package, so the derived id would be underivable.
+        // Missing Registry id: no follower — the field is derived from the
+        // Registry.
         let sui = SuiConfig {
             follow_package_pointer: true,
-            registry_id: Some(format!("0x{}", hex_str(&[0x33; 32]))),
-            settlement_package_id: None,
+            registry_id: None,
+            settlement_package_id: Some(format!("0x{}", hex_str(&[0x66; 32]))),
             ..SuiConfig::default()
         };
         assert!(PointerFollow::from_config(&sui).is_none());

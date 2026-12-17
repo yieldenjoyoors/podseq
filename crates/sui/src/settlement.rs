@@ -28,6 +28,20 @@ use tracing::info;
 /// costly.
 pub(crate) const DEPLOY_TX_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
 
+/// Budget cap for the live upgrade ceremony PTB (authorize → Upgrade →
+/// commit, accumulator gas form). The reservation must clear the node's
+/// minimum-transaction-budget rule — testnet charges a ~1.071B MIST minimum
+/// computation floor since late 2026-11 — plus the package storage
+/// (~170M MIST for an additive upgrade), and it must also fit under the
+/// operator address's funded balance: the reservation is checked against the
+/// address, not a coin.
+pub const UPGRADE_BUDGET_MIST: u64 = 1_300_000_000;
+
+/// Budget cap for the pointer-advance transaction (the bootstrap flow's
+/// second ceremony transaction: `activate_package`). One Move call touching
+/// the shared Registry — the ~1.071B minimum computation floor plus margin.
+pub const ACTIVATE_BUDGET_MIST: u64 = 1_100_000_000;
+
 /// Checkpoint wait for recurring commits. The runner retries commits, so a
 /// shorter wait fails fast into the retry loop instead of stalling a block.
 const COMMIT_TX_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -84,7 +98,7 @@ fn object_read_error(label: &str, id: &Address, status: tonic::Status) -> Settle
 }
 
 /// Fetches the raw BCS contents of an object in one `get_object`.
-pub(crate) async fn object_contents(
+pub async fn object_contents(
     rpc_url: &str,
     id: &Address,
     label: &str,
@@ -492,13 +506,13 @@ impl Settlement {
     fn append_upgrade_commands(
         builder: &mut TransactionBuilder,
         package: Address,
-        registry: Address,
-        ops_cap: Address,
+        registry_arg: ObjectInput,
+        ops_arg: ObjectInput,
         build: &MoveBuild,
         policy: u8,
     ) {
-        let registry_arg = builder.object(ObjectInput::new(registry));
-        let ops_arg = builder.object(ObjectInput::new(ops_cap));
+        let registry_arg = builder.object(registry_arg);
+        let ops_arg = builder.object(ops_arg);
         let policy_arg = builder.pure(&policy);
         let digest_arg = builder.pure(&build.digest);
         let ticket = builder.move_call(
@@ -509,18 +523,25 @@ impl Settlement {
             ),
             vec![registry_arg, ops_arg, policy_arg, digest_arg],
         );
-        // The Upgrade command outputs (receipt, new package id); both are
-        // consumed by the two Move calls that follow.
-        let mut upgrade_outputs = builder
+        // Bootstrap-compatible ceremony, first transaction: authorize →
+        // Upgrade → commit, calling only functions the ORIGIN package has.
+        // Calls inside the upgrade transaction resolve against the pre-upgrade
+        // version, so a combined commit+activate (`commit_and_activate_package
+        // _upgrade`, present from v2 on) cannot run in the tx that installs
+        // it — the pointer advance happens in a second transaction
+        // (`activate_package_upgrade`), with the id taken from the first tx's
+        // effects. The Upgrade command outputs a single result on current Sui:
+        // the receipt (the two-output shape this module once modeled does not
+        // exist on-chain any more — found live 2026-12-17).
+        let receipt = builder
             .upgrade(
                 build.modules.clone(),
                 build.dependencies.clone(),
                 package,
                 ticket,
             )
-            .to_nested(2);
-        let receipt = upgrade_outputs.remove(0);
-        let new_package_id = upgrade_outputs.remove(0);
+            .to_nested(1)
+            .remove(0);
         builder.move_call(
             Function::new(
                 package,
@@ -528,14 +549,6 @@ impl Settlement {
                 Identifier::new("commit_package_upgrade").expect("static name"),
             ),
             vec![registry_arg, ops_arg, receipt],
-        );
-        builder.move_call(
-            Function::new(
-                package,
-                Identifier::new("settlement").expect("static name"),
-                Identifier::new("activate_package").expect("static name"),
-            ),
-            vec![registry_arg, ops_arg, new_package_id],
         );
     }
 
@@ -1042,13 +1055,40 @@ pub async fn upgrade_package(
     let registry = parse_address(registry_id, "registry id")?;
     let ops_cap = parse_address(ops_cap_id, "ops cap id")?;
 
+    // The ceremony is built OFFLINE (no simulation): the node's dry-run does
+    // not materialize the `Upgrade` command's second output — the new package
+    // id — so consuming it as `NestedResult(1,1)` in the activate command
+    // fails simulation with `SecondaryIndexOutOfBounds` even though real
+    // execution produces it (found live 2026-12-17, run 49950523569's
+    // rehearsal: the simulation-based build rejected the exact ceremony that
+    // executes). Inputs are pinned explicitly instead; gas uses the
+    // accumulator form validated by the restrict probes.
+    let (ops_version, ops_digest) = owned_object_ref(&mut rpc, ops_cap).await?;
+
     let mut builder = TransactionBuilder::new();
-    Settlement::append_upgrade_commands(&mut builder, package, registry, ops_cap, &build, policy);
     builder.set_sender(sender);
-    let tx = builder
-        .build(&mut rpc)
-        .await
+    builder.add_gas_objects([ObjectInput::owned(
+        Address::ZERO,
+        0,
+        sui_sdk_types::Digest::new([0u8; 32]),
+    )]);
+    builder.set_gas_budget(UPGRADE_BUDGET_MIST);
+    builder.set_gas_price(1000);
+    Settlement::append_upgrade_commands(
+        &mut builder,
+        package,
+        ObjectInput::shared(registry, 1, true),
+        ObjectInput::owned(ops_cap, ops_version, ops_digest),
+        &build,
+        policy,
+    );
+    let mut tx = builder
+        .try_build()
         .map_err(|e| SettlementError::Build(format!("upgrade package: {e}")))?;
+    tx.gas_payment.objects.clear();
+    tx.gas_payment.owner = sender;
+    tx.expiration = tx_expiration(&mut rpc).await?;
+
     let tx_digest = tx.digest().to_string();
     let response = sign_and_execute(&mut rpc, &key, tx, "upgrade package", DEPLOY_TX_WAIT).await?;
 
@@ -1062,11 +1102,82 @@ pub async fn upgrade_package(
         .ok_or_else(|| {
             SettlementError::Execution("upgraded package not found in response".into())
         })?;
+
+    // Second transaction: advance the pointer to the id the upgrade just
+    // installed (bootstrap flow — see append_upgrade_commands). The ops cap
+    // pin re-fetches: the first transaction advanced its version.
+    activate_package_upgrade(
+        key_path,
+        rpc_url,
+        package_id,
+        registry_id,
+        ops_cap_id,
+        &new_package_id,
+    )
+    .await?;
+
     info!(package_id = %new_package_id, "package upgraded under steering custody");
     Ok(UpgradeOutcome {
         new_package_id,
         tx_digest,
     })
+}
+
+/// Advances the active-package pointer to `new_package_id` — the bootstrap
+/// ceremony's second transaction (see `append_upgrade_commands`).
+///
+/// Also the recovery step for a ceremony that committed but did not activate:
+/// the id is on-chain as the entombed cap's `package` field (bytes 32..64 of
+/// the cap's BCS contents) the moment `commit_package_upgrade` lands.
+pub async fn activate_package_upgrade(
+    key_path: &Path,
+    rpc_url: &str,
+    package_id: &str,
+    registry_id: &str,
+    ops_cap_id: &str,
+    new_package_id: &str,
+) -> Result<(), SettlementError> {
+    let (key, sender) = load_signer(key_path)?;
+    let mut rpc = sui_rpc::Client::new(rpc_url).map_err(|e| SettlementError::Rpc(e.to_string()))?;
+    let package = parse_address(package_id, "package id")?;
+    let registry = parse_address(registry_id, "registry id")?;
+    let ops_cap = parse_address(ops_cap_id, "ops cap id")?;
+    let new_package_addr = parse_address(new_package_id, "upgraded package id")?;
+
+    let (ops_version, ops_digest) = owned_object_ref(&mut rpc, ops_cap).await?;
+    let mut activate = TransactionBuilder::new();
+    activate.set_sender(sender);
+    activate.add_gas_objects([ObjectInput::owned(
+        Address::ZERO,
+        0,
+        sui_sdk_types::Digest::new([0u8; 32]),
+    )]);
+    activate.set_gas_budget(ACTIVATE_BUDGET_MIST);
+    activate.set_gas_price(1000);
+    let registry_arg = activate.object(ObjectInput::shared(registry, 1, true));
+    let ops_arg = activate.object(ObjectInput::owned(ops_cap, ops_version, ops_digest));
+    let id_arg = activate.pure(&new_package_addr);
+    activate.move_call(
+        Function::new(
+            package,
+            Identifier::new("settlement").expect("static name"),
+            // The RAW-pointer setter (stdlib key, stable across upgrades) —
+            // callable here because this second transaction runs after the
+            // upgrade committed, against the upgraded package. Any deployed
+            // package from v3 on carries it.
+            Identifier::new("set_active_pointer").expect("static name"),
+        ),
+        vec![registry_arg, ops_arg, id_arg],
+    );
+    let mut tx = activate
+        .try_build()
+        .map_err(|e| SettlementError::Build(format!("activate package: {e}")))?;
+    tx.gas_payment.objects.clear();
+    tx.gas_payment.owner = sender;
+    tx.expiration = tx_expiration(&mut rpc).await?;
+    sign_and_execute(&mut rpc, &key, tx, "activate package", DEPLOY_TX_WAIT).await?;
+    info!(package_id = %new_package_id, "active-package pointer advanced");
+    Ok(())
 }
 
 /// Tightens the entombed cap's upgrade policy
@@ -1332,7 +1443,7 @@ pub async fn sui_balance(rpc_url: &str, owner: &str) -> Result<u64, SettlementEr
 /// Used as a startup preflight so an unreachable or misconfigured RPC fails
 /// fast with a clear message instead of a cryptic deploy/commit error later.
 pub async fn ping_rpc(rpc_url: &str) -> Result<(), SettlementError> {
-    let mut rpc = sui_rpc::Client::new(rpc_url).map_err(|e| SettlementError::Rpc(e.to_string()))?;
+    let mut rpc = rpc_client(rpc_url)?;
     let request =
         GetEpochRequest::latest().with_read_mask(FieldMask::from_paths(["reference_gas_price"]));
     rpc.ledger_client()
@@ -1342,6 +1453,78 @@ pub async fn ping_rpc(rpc_url: &str) -> Result<(), SettlementError> {
     Ok(())
 }
 
+/// Builds the crate's gRPC client. Exposed so ops tooling reusing the
+/// settlement crate's transport (the upgrade exercise's read phases) shares
+/// one constructor.
+pub fn rpc_client(rpc_url: &str) -> Result<sui_rpc::Client, SettlementError> {
+    sui_rpc::Client::new(rpc_url).map_err(|e| SettlementError::Rpc(e.to_string()))
+}
+
+/// Builds the `ValidDuring` expiration accumulator-gas transactions must
+/// carry: the current epoch, bounded to at most two epochs. The chain
+/// identifier is testnet's — the ceremony tooling is testnet-scoped until
+/// the mainnet deploy procedure lands (mainnet plan, Phase 2), when the
+/// mainnet chain identifier gets wired in.
+async fn tx_expiration(
+    rpc: &mut sui_rpc::Client,
+) -> Result<sui_sdk_types::TransactionExpiration, SettlementError> {
+    let current_epoch = {
+        let request = GetEpochRequest::latest().with_read_mask(FieldMask::from_paths(["epoch"]));
+        rpc.ledger_client()
+            .get_epoch(request)
+            .await
+            .map_err(|e| SettlementError::Rpc(format!("get_epoch: {e}")))?
+            .into_inner()
+            .epoch()
+            .epoch()
+    };
+    Ok(sui_sdk_types::TransactionExpiration::ValidDuring {
+        min_epoch: Some(current_epoch),
+        max_epoch: Some(current_epoch + 1),
+        min_timestamp: None,
+        max_timestamp: None,
+        chain: {
+            use std::str::FromStr;
+            sui_sdk_types::Digest::from_str("69WiPg3DAQiwdxfncX6wYQ2siKwAe6L9BZthQea3JNMD")
+                .map_err(|e| SettlementError::Parse(format!("chain id: {e}")))?
+        },
+        nonce: 0,
+    })
+}
+
+/// Fetches an owned object's current version and digest, for explicit input
+/// pinning in offline-built (no-simulation) transactions.
+async fn owned_object_ref(
+    rpc: &mut sui_rpc::Client,
+    id: Address,
+) -> Result<(u64, sui_sdk_types::Digest), SettlementError> {
+    let mut request = GetObjectRequest::default();
+    request.object_id = Some(id.to_string());
+    request.read_mask = Some(FieldMask::from_paths(["version", "digest"]));
+    let response = rpc
+        .ledger_client()
+        .get_object(request)
+        .await
+        .map_err(|e| SettlementError::Rpc(format!("get_object: {e}")))?
+        .into_inner();
+    let object = response
+        .object
+        .ok_or_else(|| SettlementError::Execution(format!("object {id} not found for pinning")))?;
+    let version = object
+        .version
+        .ok_or_else(|| SettlementError::Execution(format!("object {id}: no version")))?;
+    let digest = object
+        .digest
+        .as_deref()
+        .map(|d| {
+            use std::str::FromStr;
+            sui_sdk_types::Digest::from_str(d)
+                .map_err(|e| SettlementError::Execution(format!("object {id}: digest: {e}")))
+        })
+        .transpose()?
+        .ok_or_else(|| SettlementError::Execution(format!("object {id}: no digest")))?;
+    Ok((version, digest))
+}
 /// Decodes the `latest_height` field from raw registry BCS contents.
 ///
 /// Layout: `[32 bytes: id][8 bytes: latest_height (le)][32 bytes: commitments table]`.
@@ -1483,7 +1666,7 @@ mod tests {
     use sui_transaction_builder::ObjectInput as TestObjectInput;
 
     #[test]
-    fn upgrade_ptb_advances_the_package_pointer_in_the_same_block() {
+    fn upgrade_ptb_commits_with_origin_package_functions() {
         let package = Address::new([0x44; 32]);
         let registry = Address::new([0x33; 32]);
         let ops_cap = Address::new([0x55; 32]);
@@ -1509,8 +1692,8 @@ mod tests {
         Settlement::append_upgrade_commands(
             &mut builder,
             package,
-            registry,
-            ops_cap,
+            ObjectInput::shared(registry, 1, true),
+            ObjectInput::owned(ops_cap, 1, Digest::new([0x95; 32])),
             &build,
             UPGRADE_POLICY_ADDITIVE,
         );
@@ -1522,8 +1705,8 @@ mod tests {
         };
         assert_eq!(
             commands.len(),
-            4,
-            "authorize + Upgrade + commit + activate — the pointer advances in the same block"
+            3,
+            "authorize + Upgrade + commit_and_activate — the pointer advances in the same block"
         );
 
         // Command 0 authorizes from the entombed cap under steering custody.
@@ -1548,7 +1731,13 @@ mod tests {
         assert_eq!(dependencies, &build.dependencies);
         assert_eq!(*upgraded, package, "the upgrade targets the origin id");
 
-        // The commit consumes NestedResult(1, 0) — the receipt output.
+        // The commit+activate consumes NestedResult(1, 0) — the receipt, the
+        // Upgrade command's ONLY output on current Sui. Bootstrap flow: only
+        // origin-package functions are callable inside the upgrade tx, so the
+        // pointer advance is the follow-up `activate_package_upgrade`
+        // transaction (packages carrying
+        // `commit_and_activate_package_upgrade` — v2 on — restore the
+        // single-transaction pointer advance).
         let commit = match &commands[2] {
             Command::MoveCall(call) => call,
             other => panic!("expected commit MoveCall third, got {other:?}"),
@@ -1558,19 +1747,6 @@ mod tests {
             commit.arguments[2],
             Argument::NestedResult(1, 0),
             "the upgrade command's receipt output"
-        );
-
-        // The pointer records NestedResult(1, 1) — the new package id output:
-        // it cannot name a package this transaction did not install.
-        let activate = match &commands[3] {
-            Command::MoveCall(call) => call,
-            other => panic!("expected activate MoveCall fourth, got {other:?}"),
-        };
-        assert_eq!(activate.function.as_str(), "activate_package");
-        assert_eq!(
-            activate.arguments[2],
-            Argument::NestedResult(1, 1),
-            "the upgrade command's new-package-id output"
         );
     }
 
