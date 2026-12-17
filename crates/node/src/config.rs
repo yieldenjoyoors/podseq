@@ -12,7 +12,8 @@
 //!
 //! [signer]
 //! key_path = "sequencer.key"      # sequencer mode
-//! sequencer_pubkey = "0x..."      # full node mode (required)
+//! sequencer_pubkey = "..."        # full node mode (required; the base64
+//!                                 # ed25519 public key from the banner)
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -162,6 +163,13 @@ pub struct SuiConfig {
     /// Shared force-inclusion Inbox object ID.
     #[serde(default)]
     pub inbox_id: Option<String>,
+    /// The Registry's `OpsCap` object ID, minted to the deployer by the
+    /// first-start entombment ceremony. Recorded here so the cold-custody
+    /// holder can steer window changes and upgrades without digging through
+    /// deploy logs. `None` for deployments attached to IDs from before the
+    /// ceremony persisted it.
+    #[serde(default)]
+    pub ops_cap_id: Option<String>,
     /// Path to the staged next signer key (suiprivkey) for cap rotation.
     ///
     /// Key ceremony: `keyring generate` mints the key here and the address is
@@ -243,6 +251,7 @@ impl Default for SuiConfig {
             settler_cap_id: None,
             registry_id: None,
             inbox_id: None,
+            ops_cap_id: None,
             rotation_key_path: None,
             commit_state_roots: true,
             verify_state_roots: true,
@@ -636,6 +645,17 @@ key_path = "sequencer.key"
         )
         .unwrap();
         assert!(!config.sui.follow_package_pointer);
+    }
+
+    #[test]
+    fn sui_ops_cap_id_parses_and_defaults_to_none() {
+        let config = Config::parse_str("[reth]\njwt_path = \"jwt.hex\"\n").unwrap();
+        assert_eq!(config.sui.ops_cap_id, None);
+
+        let config =
+            Config::parse_str("[reth]\njwt_path = \"jwt.hex\"\n\n[sui]\nops_cap_id = \"0xcap\"\n")
+                .unwrap();
+        assert_eq!(config.sui.ops_cap_id.as_deref(), Some("0xcap"));
     }
 
     #[test]

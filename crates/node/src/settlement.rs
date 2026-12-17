@@ -144,6 +144,7 @@ pub async fn setup_signer(
             config.sui.settler_cap_id = Some(deployed.settler_cap_id.clone());
             config.sui.registry_id = Some(deployed.registry_id.clone());
             config.sui.inbox_id = Some(deployed.inbox_id.clone());
+            config.sui.ops_cap_id = Some(deployed.ops_cap_id.clone());
             config.save(config_path)?;
             info!(config = %config_path.display(), "config updated with settlement IDs");
 

@@ -97,9 +97,9 @@ listen_addr = "0.0.0.0:9000"
 [signer]
 # Sequencer mode: private key (suiprivkey) that signs settlement + block headers.
 key_path = "sequencer.key"
-# Full node mode: the sequencer's ed25519 public key (hex) to verify blocks.
+# Full node mode: the sequencer's ed25519 public key (base64) to verify blocks.
 # Required in full node mode; ignored in sequencer mode.
-# sequencer_pubkey = "0x..."
+# sequencer_pubkey = "..."
 
 # Bridge (optional, sequencer mode only). On first start, if cap_id/vault_id are
 # unset, the sequencer calls bridge::initialize and writes them back here.
@@ -119,18 +119,23 @@ podseq start --config podseq.toml
 ```
 
 The node loads the JWT, connects to Reth, builds the Sui-layer client, starts the p2p
-network, and begins the sequencer loop. On startup the sequencer prints its derived
-address and public key in a banner:
+network, and begins the sequencer loop. On startup the sequencer logs its derived
+address and public key:
 
 ```
-╔════════════════════════════════════════════════════════════════╗
-║ SEQUENCER ADDRESS: 0x...
-║ sequencer pubkey:  0x...
-╚════════════════════════════════════════════════════════════════╝
+INFO ... sequencer address (Sui, ed25519): 0x...
+INFO ... sequencer pubkey (base64) => set this as signer.sequencer_pubkey on full nodes
 ```
 
-Copy the `sequencer pubkey` value into the `signer.sequencer_pubkey` field of any
+Copy the public key value into the `signer.sequencer_pubkey` field of any
 full node that should verify this sequencer's blocks.
+
+On a first-start settlement deploy the node also writes the deployed object IDs
+back into the config file: `sui.settlement_package_id`, `sui.settler_cap_id`,
+`sui.registry_id`, `sui.inbox_id`, and `sui.ops_cap_id` — the Registry's
+`OpsCap`, minted to the deployer by the entombment ceremony. That cap steers
+inclusion-window changes and package upgrades, so move its key to cold custody
+and keep the recorded ID with it.
 
 ## Rate limiting the public RPC
 
@@ -182,8 +187,9 @@ engine_url = "http://localhost:8551"
 jwt_path   = "jwt.hex"
 
 [signer]
-# The sequencer's ed25519 public key (hex).
-sequencer_pubkey = "0x..."
+# The sequencer's ed25519 public key, base64 — the value after
+# "sequencer pubkey (base64) =>" in the sequencer's startup banner.
+sequencer_pubkey = "..."
 
 [sui]
 rpc_url = "https://fullnode.testnet.sui.io:443"

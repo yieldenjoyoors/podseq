@@ -537,7 +537,7 @@ async fn start_sequencer(
             .context("loading signer key for block signing")?;
         info!(key = %signer_key_path.display(), "signer key loaded");
         info!(address = %signer.address(), "sequencer address (Sui, ed25519)");
-        info!(pubkey = %signer.pub_key(), "sequencer pubkey (hex) => set this as signer.sequencer_pubkey on full nodes");
+        info!(pubkey = %signer.pub_key(), "sequencer pubkey (base64) => set this as signer.sequencer_pubkey on full nodes");
         Arc::new(signer) as Arc<dyn podseq_core::BlockSigner>
     };
 
