@@ -47,9 +47,14 @@ written note in this file.
 
 - [ ] 14-day continuous testnet soak: sequencer + full node running
       uninterrupted; daily rotation drill; weekly halt/recovery drill; every
-      incident post-mortemed in the session report.
-- [ ] Runbook v1 in docs: deploy, monitor, rotate keys, halt, recover —
+      incident post-mortemed in the session report. (Green scheduled-run
+      streak: 3 of 5 as of 2026-12-17 — the 12-15 scheduled instance never
+      fired; schedule drift is under watch.)
+- [x] Runbook v1 in docs: deploy, monitor, rotate keys, halt, recover —
       written against the actual binaries and config surface, not plans.
+      (`runbook.md`: daily health check, alert response matrix for all 13
+      alerts, halt/recovery/rotation/upgrade/refill procedures; a
+      validated-vs-assumed section marks what is drilled vs designed.)
 - [ ] Alerting wired: existing metrics (`podseq_settlement_abort_total`,
       tracker-gate verdicts, DA publish lag, settle cursor age) mapped to
       concrete alert rules with owners. (Started 2026-12-16: a committed
@@ -60,16 +65,14 @@ written note in this file.
 - [ ] Upgrade ceremony rehearsal end-to-end on testnet: authorize → upgrade →
       commit → activate via the chain-published package pointer, sequencer and
       relayer following live.
-- [ ] Full-node deadline verification exercised against a deliberately
-      misbehaving settle path (drill, not just fuzz). (Started 2026-12-17:
-      a full-node halt drill is queued on `e2e/full-node-halt-drill` —
-      a second podseq in mode="full" against its own Reth, verifying from
-      Sui + Walrus alone; the deployer's OpsCap narrows the window to the
-      60 s minimum; a forced entry meets a deliberately stopped sequencer
-      and the drill requires the verdict to move 1 → 2 → 1 around it, with
-      the cursor pruned and the full node's sync resumed. Gated locally;
-      left unticked until a scheduled e2e-full run passes it against a
-      live stack.)
+- [x] Full-node deadline verification exercised against a deliberately
+      misbehaving settle path (drill, not just fuzz). **Passed in scheduled
+      CI 2026-12-17** (`41b640b` first red: harness compose-flag bug, fixed
+      in `105fda0`; second run green): a second podseq in mode="full"
+      verifies from Sui + Walrus alone, the OpsCap-gated window narrows to
+      the 60 s minimum, a forced entry meets a deliberately stopped
+      sequencer, the verdict moves 1 → 2 → 1 around it, the cursor prunes,
+      and the full node's sync resumes past the frozen height.
 
 ## Phase 2 — Production readiness (February 2027)
 

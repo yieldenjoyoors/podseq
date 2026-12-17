@@ -5,6 +5,7 @@
 # Guide
 
 - [Node Setup](./setup.md)
+- [Runbook](./runbook.md)
 - [Settlement Contract](./contract.md)
 - [Force Inclusion](./force-inclusion.md)
 - [Exit Queue](./exit-queue.md)

@@ -1,0 +1,148 @@
+# Runbook (v1)
+
+Operator procedures for a live podseq stack: what healthy looks like, how to
+respond to each alert, and the halt / recovery / rotation / upgrade flows.
+Configuration and first deploy are covered in [Node Setup](./setup.md);
+metric semantics in [Metrics](./metrics.md); key-rotation design in
+[Cap Rotation](./cap-rotation.md). This page is the bridge between those:
+what an operator actually does, in what order, and how to tell it worked.
+
+Everything here is written against the shipped binaries (`podseq start`,
+`podseq status`, `podseq keyring …`), the compose stack in `docker/`, and the
+alert set in `docker/prometheus-rules.yml`. The stop / restart flows were
+validated end to end by the full-node halt drill (`e2e/tests/full_stack.rs`,
+CI green since 2026-12-17).
+
+## Daily health check
+
+Five minutes, same order every time:
+
+1. `podseq status` — chain height advancing, settlement cursor sane.
+2. `podseq_block_height` **and** `podseq_settlement_height` both advancing
+   (block production and settlement are separate failure domains; either can
+   stall alone).
+3. `podseq_deadline_status = 1` (active) on the full node, and
+   `podseq_deadline_overdue_seconds` near zero.
+4. `podseq_state_root_status = 1` (verified) on the full node.
+5. `podseq_sui_gas_balance_mist` above the refill threshold (the sequencer
+   refills automatically; verify the refiller is keeping up via
+   `podseq_gas_topups_total` moving when it should).
+6. No firing alerts in the monitoring profile (`docker compose --profile
+   monitoring up prometheus`, UI loopback-only: 9090 testnet / 9190 mainnet).
+
+## Alert response matrix
+
+| Alert | Severity / owner | Meaning | First response |
+|---|---|---|---|
+| `PodseqTargetDown` | critical / full-node-ops | Scrape target unreachable | Check container up (`docker compose ps`), then restart the leg; see [Recovery](#recovery). |
+| `PodseqSettlementStalled` | critical / full-node-ops | `settlement_height` not advancing | Read the sequencer log: settle errors vs no new blocks. DA failures → [DA](#da-publish-failures); Move aborts → [Aborting](#settlement-aborting); no gas → [Refill](#refilling-the-settlement-key). |
+| `PodseqForceInclusionHalt` | critical / full-node-ops | `deadline_status = 2` (halted) | Expected if you stopped the sequencer yourself. Otherwise: sequencer down involuntarily — treat as an incident, see [Halt](#halt-semantics). |
+| `PodseqDeadlineOverdueDeep` | critical / full-node-ops | Oldest forced entry deeply past deadline while active | Sequencer alive but not settling forced entries: capture logs immediately, this is the case the tracker gate exists for. |
+| `PodseqDeadlineMonitorBlind` | warning / full-node-ops | `deadline_status = 4` (read error) | Full node cannot read the inbox from Sui — check Sui RPC reachability; reads retry, the halt path stays conservative. |
+| `PodseqDeadlineMonitorDisabled` | warning / full-node-ops | `deadline_status = 0` | Monitor disabled in config; re-enable (`sui.inbox_id` unset or monitoring off) — running without deadline verification is not a supported posture. |
+| `PodseqStateRootMismatch` | critical / full-node-ops | Settled state root ≠ locally computed | **Security signal.** Freeze writes, preserve the full node's data dir and evidence, escalate — do not "fix" by restarting blindly. |
+| `PodseqStateRootMonitorBlind` | warning / full-node-ops | `state_root_status = 4` | Same shape as DeadlineMonitorBlind: Sui/Walrus read path. |
+| `PodseqBlockGateLatched` | critical / full-node-ops | Integrity gate latched (`block_gate_status = 2`) | A block failed applied-integrity verification. Preserve state, compare against the sequencer's blocks, escalate. |
+| `PodseqSettlementAborting` | warning / full-node-ops | Contract refused settles (`settlement_abort_total` rising) | Read the abort class in the sequencer log; `E_DEADLINE_EXCEEDED`-class aborts mean a deadline the gate should have refused — capture and escalate. |
+| `PodseqDaPublishErrors` | warning / sequencer-ops | Walrus publish attempts failing | Check the publisher endpoint / wallet funding; batch flush will buffer blocks meanwhile (`batch_flush_ms`). |
+| `PodseqSettlementKeyLow` | warning / sequencer-ops | Settlement key below the reserve | Auto-refill should fire; if it doesn't, [Refill](#refilling-the-settlement-key) manually. |
+| `PodseqGasTopupsStalled` | critical / sequencer-ops | Balance below threshold and no top-up completing | Faucet/deposit source down or wallet exhausted — refill manually, then investigate the refiller. |
+
+## Procedures
+
+### Recovery
+
+The sequencer is crash-safe by design: blocks are persisted before settle,
+and a restart resumes from the stored cursor. To restart:
+
+```bash
+docker compose restart podseq
+```
+
+What you will see, in order (validated by the halt drill): the full node
+flips `deadline_status` back 2 → 1; the settle cursor advances past the
+frozen value (late inclusion of anything submitted during the outage); the
+inbox cursor prunes settled nonces. If the restart does not produce this
+sequence, stop and capture evidence — do not wipe the data directory.
+
+### Halt semantics
+
+You can stop the sequencer deliberately (`docker compose stop podseq`). What
+the chain guarantees while it is down (this is the K2 contract, drilled in
+CI):
+
+- Forced-inclusion submissions keep landing **on Sui** — users submit
+  carriers through the pool's escape hatch; inclusion is recorded on the
+  settlement chain regardless of the sequencer's state.
+- Full nodes verify the deadline from chain data alone and flip
+  `deadline_status` to 2 (halted) within the configured window — no sequencer
+  trust required.
+- On restart, the sequencer includes everything that was force-included
+  during the halt before producing fresh blocks.
+
+The drill narrows the operator window to its 60 s minimum via the
+OpsCap-gated `request_window_change` before forcing the entry — the same
+entry point an operator uses to legitimately change halt windows.
+
+### Rotating the settlement key
+
+Key rotation is OpsCap-gated on-chain (steering is separate from settling —
+an attacker with the settle key cannot rotate, and vice versa). The flow,
+per [Cap Rotation](./cap-rotation.md): stage the successor on-chain with the
+ops cap, activate, then restart the sequencer with the new key in
+`[signer] key_path`. Verify after restart: startup banner shows the new
+public key (base64), settlement resumes, `deadline_status` returns to 1.
+
+### Upgrading the Move package
+
+The upgrade ceremony order is: authorize → Upgrade → commit → **activate**
+(consuming the Upgrade command's outputs in-block), all through the ops cap.
+The Registry publishes the active package id on-chain, and nodes follow it
+(`sui.follow_package_pointer = true` by default — the sequencer re-reads it
+per settle attempt, the relayer per relay pass; a failed read keeps the
+current package and never pauses settling). The configured
+`sui.settlement_package_id` stays the **origin** package id forever; never
+edit it after an upgrade. Verify: `podseq_package_pointer_changes_total`
+increments once on the first settle after activation, and settling continues
+through the upgrade.
+
+### Refilling the settlement key
+
+The sequencer auto-refills from the configured source when
+`sui_gas_balance_mist` drops below the reserve. Manual refill (the helper
+the e2e stack uses, `--margin` bounded to the faucet proof window):
+
+```bash
+cargo run -p podseq-e2e --bin faucet-refill -- \
+  --key <sui.key> --margin 1 --rounds 3
+```
+
+Funding target for a testnet deployment is 6 SUI standing budget (publish +
+settle + drill legs, ×1.5 margin) — see the loadgen baseline in
+`e2e/README.md`.
+
+### DA publish failures
+
+`podseq_da_publish_errors_total` rising: check `publisher_url` reachability
+and the walrus daemon's wallet (the daemon resolves its wallet from the
+`wallet_config.path` in its client config — not from `SUI_CONFIG_DIR`).
+Blocks buffer for flush on size (`batch_size_bytes`) or age
+(`batch_flush_ms`, 120 s default), so short Walrus outages are absorbed, not
+fatal.
+
+### Evidence discipline
+
+Every operational action that touches the stack should leave an artifact:
+compose command output (both stdout and stderr), `podseq status` before and
+after, and the relevant log tail. The e2e harness writes these under the
+evidence dir on pass **and** fail — copy the pattern for manual ops.
+
+## What is validated vs. assumed
+
+- **Validated in CI (live, full-stack):** stop → full-node halt verdict from
+  chain data alone → restart → late inclusion → verdict back to active;
+  forced-inclusion carrier flow through a fresh deploy; faucet-funded
+  run budget; loadgen at 23.3 included tps (p95 19.1 s).
+- **Designed and fuzzed, not yet drilled live:** key rotation is exercised on
+  testnet (two full cycles, 2026-11-14) but not yet inside the automated
+  drill; mainnet-scale DA costs are modeled but not yet measured.
