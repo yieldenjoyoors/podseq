@@ -278,6 +278,48 @@ async fn compose_up(project: &str, workdir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Runs one read/write `docker compose` control command (`stop`, `start`,
+/// `up … <services>`) against the stack's rendered compose file.
+///
+/// Same failure discipline as [`compose_up`]: both streams labeled into the
+/// message, `ps -a` and the message into the evidence dir, compose logs
+/// dumped. A control command that silently "succeeds" or fails blind is what
+/// turns a drill red without a diagnosis.
+async fn compose_control(
+    project: &str,
+    workdir: &Path,
+    args: &[&str],
+    what: &str,
+    evidence_file: &str,
+) -> Result<()> {
+    let output = tokio::process::Command::new("docker")
+        .args(["compose", "-p", project, "-f", "docker-compose.yml"])
+        .args(args)
+        .current_dir(workdir)
+        .output()
+        .await
+        .with_context(|| format!("running {what}"))?;
+
+    if !output.status.success() {
+        let msg = compose_failure_message(
+            what,
+            output.status.code().unwrap_or(-1),
+            &String::from_utf8_lossy(&output.stdout),
+            &String::from_utf8_lossy(&output.stderr),
+        );
+        let ps = compose_ps_all(project, workdir);
+        let evidence = if ps.is_empty() {
+            msg.clone()
+        } else {
+            format!("{msg}\n\n--- docker compose ps -a ---\n{ps}")
+        };
+        let _ = write_evidence(&resolve_log_dir(project), evidence_file, &evidence);
+        dump_compose_logs(project, workdir);
+        bail!("{msg}");
+    }
+    Ok(())
+}
+
 async fn wait_for_http_ok(url: &str, method: &str) -> Result<()> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(5))
@@ -485,9 +527,64 @@ mode = "sequencer"
       - ./podseq.toml:/etc/podseq/podseq.toml:z
     restart: "no"
 
+  # ---------------------------------------------------------------------------
+  # The halt drill's full-node leg: a second Reth + a second podseq running
+  # mode="full" against its own Reth, verifying from Sui + Walrus alone.
+  # Profiled out of the base stack — the drill brings them up with
+  # `up_full_node` after the sequencer has deployed and the config is known.
+  # ---------------------------------------------------------------------------
+
+  reth-full:
+    image: {reth_image}
+    pull_policy: always
+    command:
+      - node
+      - --chain=/genesis/reth-genesis.json
+      - --authrpc.jwtsecret=/jwt/jwt.hex
+      - --authrpc.addr=0.0.0.0
+      - --authrpc.port=8551
+      - --http
+      - --http.addr=0.0.0.0
+      - --http.port=8545
+      - --http.api=eth,net,web3,debug,txpool,trace
+      - --datadir=/data
+      - --disable-discovery
+      - --jit
+      - --rpc-cache.cache-computed-bals
+    volumes:
+      - ./jwt.hex:/jwt/jwt.hex:ro,z
+      - reth-full-data:/data
+      - ./reth-genesis.json:/genesis/reth-genesis.json:ro,z
+    restart: "no"
+    profiles: ["fullnode"]
+
+  podseq-full:
+    build:
+      context: {context}
+      dockerfile: Dockerfile
+    image: podseq-e2e:{project}
+    depends_on:
+      reth-full:
+        condition: service_started
+    environment:
+      RUST_LOG: "info,podseq=debug"
+    volumes:
+      - ./jwt.hex:/jwt/jwt.hex:ro,z
+      - ./secrets:/secrets:ro,z
+      - ./fullnode.toml:/etc/podseq/podseq.toml:z
+    ports:
+      - "{full_metrics_port}:9464"
+    # A cold Reth may not answer the engine API the instant podseq-full
+    # starts; retry the boot instead of racing it. A config bug would loop
+    # visibly — the drill's timeouts dump these logs.
+    restart: "on-failure"
+    profiles: ["fullnode"]
+
 volumes:
   reth-data:
+  reth-full-data:
 "#,
+            full_metrics_port = FULL_NODE_METRICS_PORT,
             reth_image = RETH_IMAGE,
             rpc_port = rpc_port,
             engine_port = engine_port,
@@ -638,6 +735,95 @@ volumes:
         self.podseq_state()
             .map(|s| s.starts_with("exited"))
             .unwrap_or(false)
+    }
+
+    /// Writes the full-node leg's config (`fullnode.toml`) into the stack
+    /// workdir. Called before [`Self::up_full_node`]: the container
+    /// bind-mounts this path.
+    pub fn write_full_node_config(&self, toml: &str) -> Result<()> {
+        let path = self.workdir.join("fullnode.toml");
+        std::fs::write(&path, toml)
+            .with_context(|| format!("writing the full-node config {}", path.display()))
+    }
+
+    /// Brings up the full-node leg: `reth-full` and `podseq-full`, both under
+    /// the "fullnode" profile so the base stack start never touches them.
+    pub async fn up_full_node(&self) -> Result<()> {
+        compose_control(
+            &self.project,
+            &self.workdir,
+            &[
+                "up",
+                "-d",
+                "--quiet-pull",
+                "--profile",
+                "fullnode",
+                "reth-full",
+                "podseq-full",
+            ],
+            "docker compose up fullnode leg",
+            "compose-up-fullnode.txt",
+        )
+        .await
+    }
+
+    /// Stops the sequencer container: the drill's deliberately misbehaving
+    /// settle path. `stop` (not `kill`) so the node shuts down cleanly and
+    /// persists the way a production halt would.
+    pub async fn stop_sequencer(&self) -> Result<()> {
+        compose_control(
+            &self.project,
+            &self.workdir,
+            &["stop", "podseq"],
+            "docker compose stop podseq",
+            "compose-stop-podseq.txt",
+        )
+        .await
+    }
+
+    /// Starts the sequencer container again: crash recovery resuming from
+    /// persisted state, the restart an operator performs.
+    pub async fn start_sequencer(&self) -> Result<()> {
+        compose_control(
+            &self.project,
+            &self.workdir,
+            &["start", "podseq"],
+            "docker compose start podseq",
+            "compose-start-podseq.txt",
+        )
+        .await
+    }
+
+    /// The full-node leg's metrics endpoint URL on the host.
+    pub fn full_node_metrics_url(&self) -> String {
+        format!("http://127.0.0.1:{FULL_NODE_METRICS_PORT}/metrics")
+    }
+
+    /// Compose logs for the drill's containers, for the evidence dir.
+    pub fn halt_drill_logs(&self) -> String {
+        let out = std::process::Command::new("docker")
+            .args([
+                "compose",
+                "-p",
+                &self.project,
+                "-f",
+                "docker-compose.yml",
+                "logs",
+                "--tail=400",
+                "podseq",
+                "podseq-full",
+                "reth-full",
+            ])
+            .current_dir(&self.workdir)
+            .output();
+        match out {
+            Ok(o) => format!(
+                "{}\n--- stderr ---\n{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            ),
+            Err(e) => format!("could not capture drill logs: {e}"),
+        }
     }
 
     /// Streams `docker compose logs podseq` until `predicate` returns true on the
@@ -1346,6 +1532,83 @@ pub fn write_evidence(dir: &Path, file: &str, content: &str) -> Result<()> {
     Ok(())
 }
 
+/// Host port the full-node leg publishes its Prometheus endpoint on. Spaced
+/// from the other stack ports (rpc 18745, engine 18751, walrus 18761) so a
+/// concurrent stack cannot collide.
+pub const FULL_NODE_METRICS_PORT: u16 = 18781;
+
+/// Extracts a gauge sample from Prometheus text-exposition output.
+///
+/// Returns the value of the LAST `name <value>` line — a polled snapshot
+/// yields the current sample — or `None` when the metric is absent. Names
+/// match exactly: `podseq_deadline_status` must not match
+/// `podseq_deadline_status_total`.
+pub fn parse_prom_gauge(text: &str, name: &str) -> Option<i64> {
+    let prefix = format!("{name} ");
+    text.lines()
+        .filter(|line| line.starts_with(&prefix))
+        .filter_map(|line| line[prefix.len()..].split_whitespace().next())
+        .filter_map(|value| value.parse::<f64>().ok())
+        .next_back()
+        .map(|v| v as i64)
+}
+
+/// Renders the full-node config TOML the halt drill runs.
+///
+/// The node verifies from Sui + Walrus alone: no signer key, no P2P, and the
+/// deadline monitor enabled via `sui.inbox_id`. `mode` must stay a top-level
+/// key ahead of any section header — inside a section it would land under
+/// that section's table and be silently ignored.
+pub fn full_node_config_toml(
+    walrus_cfg: &str,
+    sui_rpc: &str,
+    package_id: &str,
+    registry_id: &str,
+    inbox_id: &str,
+    sequencer_pubkey: &str,
+) -> String {
+    format!(
+        r#"# Full-node config rendered by the halt drill. `mode` stays a top-level
+# key, ahead of every section header, so serde does not file it under the
+# last table and ignore it.
+mode = "full"
+
+[reth]
+engine_url = "http://reth-full:8551"
+rpc_url = "http://reth-full:8545"
+jwt_path = "/jwt/jwt.hex"
+
+{walrus_cfg}
+[sui]
+rpc_url = "{sui_rpc}"
+settlement_package_id = "{package_id}"
+registry_id = "{registry_id}"
+inbox_id = "{inbox_id}"
+
+[signer]
+# The sequencer's public key, not a private key: full nodes verify.
+sequencer_pubkey = "{sequencer_pubkey}"
+
+[sequencer]
+# The deadline monitor rides the sync ticker; 2 s keeps the verdict fresh.
+block_time_ms = 2000
+
+[p2p]
+no_p2p = true
+
+[metrics]
+enabled = true
+listen_addr = "0.0.0.0:9464"
+"#,
+        walrus_cfg = walrus_cfg,
+        sui_rpc = sui_rpc,
+        package_id = package_id,
+        registry_id = registry_id,
+        inbox_id = inbox_id,
+        sequencer_pubkey = sequencer_pubkey,
+    )
+}
+
 /// Times one startup phase; the record survives even when the phase fails, so
 /// the evidence file names where the wall-clock went.
 pub struct PhaseTimer {
@@ -1486,6 +1749,124 @@ mod tests {
         assert_eq!(plan.len(), 2, "{plan:?}");
         assert_eq!(plan[0], super::RETH_IMAGE);
         assert_eq!(plan[1], super::walrus::WALRUS_IMAGE);
+    }
+
+    /// Mirrors the exposition shape the node actually serves: HELP/TYPE
+    /// comment lines around bare `name value` samples.
+    fn deadline_metrics(status: &str, overdue: &str) -> String {
+        format!(
+            "# HELP podseq_deadline_status Force-inclusion deadline verdict.\n\
+             # TYPE podseq_deadline_status gauge\n\
+             podseq_deadline_status {status}\n\
+             # HELP podseq_deadline_overdue_seconds Oldest pending past deadline.\n\
+             # TYPE podseq_deadline_overdue_seconds gauge\n\
+             podseq_deadline_overdue_seconds {overdue}\n"
+        )
+    }
+
+    #[test]
+    fn gauge_parser_finds_the_sample_between_comment_lines() {
+        let text = deadline_metrics("1", "0");
+        assert_eq!(
+            super::parse_prom_gauge(&text, "podseq_deadline_status"),
+            Some(1)
+        );
+        assert_eq!(
+            super::parse_prom_gauge(&text, "podseq_deadline_overdue_seconds"),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn gauge_parser_returns_the_last_sample() {
+        let text = "podseq_deadline_status 1\npodseq_deadline_status 2\n";
+        assert_eq!(
+            super::parse_prom_gauge(text, "podseq_deadline_status"),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn gauge_parser_matches_names_exactly() {
+        // `_total` shares the prefix but is a different metric; a prefix
+        // match would read the wrong gauge.
+        let text = "podseq_deadline_status_total 9\npodseq_deadline_status 3\n";
+        assert_eq!(
+            super::parse_prom_gauge(text, "podseq_deadline_status"),
+            Some(3)
+        );
+    }
+
+    #[test]
+    fn gauge_parser_reads_fractional_samples() {
+        let text = "podseq_deadline_overdue_seconds 42.000000\n";
+        assert_eq!(
+            super::parse_prom_gauge(text, "podseq_deadline_overdue_seconds"),
+            Some(42)
+        );
+    }
+
+    #[test]
+    fn gauge_parser_is_none_for_an_absent_metric() {
+        let text = deadline_metrics("1", "0");
+        assert_eq!(
+            super::parse_prom_gauge(&text, "podseq_settlement_height"),
+            None
+        );
+        assert_eq!(super::parse_prom_gauge("", "podseq_deadline_status"), None);
+    }
+
+    #[test]
+    fn full_node_config_keeps_mode_top_level() {
+        let toml = super::full_node_config_toml(
+            "[walrus]\npublisher_url = \"http://walrus:9000\"\n",
+            "https://fullnode.testnet.sui.io:443",
+            "0xpackage",
+            "0xregistry",
+            "0xinbox",
+            "pubkey-base64",
+        );
+        let mode = toml.find("mode = \"full\"").expect("mode line present");
+        let first_section = toml.find('[').expect("sections present");
+        assert!(
+            mode < first_section,
+            "mode must precede every section header or serde files it under the last table:\n{toml}"
+        );
+    }
+
+    #[test]
+    fn full_node_config_names_every_required_knob() {
+        let toml = super::full_node_config_toml(
+            "[walrus]\npublisher_url = \"http://walrus:9000\"\n",
+            "https://fullnode.testnet.sui.io:443",
+            "0xpackage",
+            "0xregistry",
+            "0xinbox",
+            "pubkey-base64",
+        );
+        for expected in [
+            "[reth]",
+            "engine_url = \"http://reth-full:8551\"",
+            "rpc_url = \"http://reth-full:8545\"",
+            "[walrus]",
+            "publisher_url = \"http://walrus:9000\"",
+            "[sui]",
+            "rpc_url = \"https://fullnode.testnet.sui.io:443\"",
+            "settlement_package_id = \"0xpackage\"",
+            "registry_id = \"0xregistry\"",
+            "inbox_id = \"0xinbox\"",
+            "sequencer_pubkey = \"pubkey-base64\"",
+            "block_time_ms = 2000",
+            "no_p2p = true",
+            "enabled = true",
+            "listen_addr = \"0.0.0.0:9464\"",
+        ] {
+            assert!(toml.contains(expected), "missing {expected:?} in:\n{toml}");
+        }
+        assert!(
+            !toml.contains("key_path"),
+            "a full node carries no signer key:\n{toml}"
+        );
     }
 
     use super::abi;

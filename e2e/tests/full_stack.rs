@@ -33,9 +33,9 @@ use podseq_e2e::eth::{
 };
 use podseq_e2e::run_budget;
 use podseq_e2e::{
-    da_leg_summary, require_docker, resolve_log_dir, sui_signer_key as sui_signer_key_str,
-    write_evidence, FullStack, BRIDGE_FACTORY, BRIDGE_TOKEN_PREDEPLOY, CARRIER_PREDEPLOY,
-    GENESIS_ADDRESS, GENESIS_PKEY, SETTLE_FIRST_WAIT,
+    da_leg_summary, full_node_config_toml, parse_prom_gauge, require_docker, resolve_log_dir,
+    sui_signer_key as sui_signer_key_str, write_evidence, FullStack, BRIDGE_FACTORY,
+    BRIDGE_TOKEN_PREDEPLOY, CARRIER_PREDEPLOY, GENESIS_ADDRESS, GENESIS_PKEY, SETTLE_FIRST_WAIT,
 };
 use podseq_sui::{
     settlement::{commitment_at, latest_height, table_uid},
@@ -335,6 +335,15 @@ async fn full_stack_produces_settles_and_serves_blobs() -> Result<()> {
     );
     println!("e2e: load phase within bounds");
 
+    // ---- Full-node halt drill: the K3 deadline gate exercised against a
+    // ---- deliberately stopped settle path, then recovery — the halt/
+    // ---- recovery drill the soak phase runs, automated here. Runs last:
+    // ---- narrowing the window must not affect the legs above.
+    run_full_node_halt_drill(&stack, &sui_key, &package_id)
+        .await
+        .context("full-node halt drill failed")?;
+    println!("e2e: full node confirmed the halt and the recovery end to end");
+
     Ok(())
 }
 
@@ -446,6 +455,358 @@ async fn run_carrier_drill(
     println!("e2e: Carried log recorded the exact bytes on L2");
 
     Ok(())
+}
+
+/// The full-node halt drill (K3: deadline verification exercised against a
+/// deliberately misbehaving settle path — a drill, not just fuzz).
+///
+/// Drives [`halt_drill_steps`], writing the step journal and the drill
+/// containers' logs to the evidence dir whether the drill passes or fails.
+async fn run_full_node_halt_drill(
+    stack: &FullStack,
+    sui_key: &Ed25519PrivateKey,
+    package_id: &str,
+) -> Result<()> {
+    let mut journal = String::from("full-node halt drill\n");
+    let result = halt_drill_steps(stack, sui_key, package_id, &mut journal).await;
+    if let Err(e) = &result {
+        journal.push_str(&format!("\nFAILED: {e:#}\n"));
+    }
+    let _ = write_evidence(
+        &resolve_log_dir(stack.project_name()),
+        "full-node-halt-drill.txt",
+        &format!(
+            "{journal}\n\n--- drill logs (podseq, podseq-full, reth-full) ---\n{}",
+            stack.halt_drill_logs()
+        ),
+    );
+    result
+}
+
+/// The drill steps, in order:
+///
+/// 1. Bring up the full-node leg (a second podseq in mode="full" against its
+///    own Reth) and require an Active verdict: the monitor reads the live
+///    inbox from Sui alone.
+/// 2. Narrow the inclusion window to the 60 s minimum through
+///    `settlement::request_window_change` — the `OpsCap` gate the hot
+///    sequencer key cannot pass; a narrowing applies in the transaction that
+///    sets it.
+/// 3. Submit a forced entry, then stop the sequencer so its inclusion can
+///    never be recorded. This is the deliberately misbehaving settle path:
+///    settlement simply stops.
+/// 4. Require the Halted verdict (2) and a rising overdue depth: the full
+///    node confirms the halt from chain data alone.
+/// 5. Restart the sequencer. Crash recovery plus late inclusion must
+///    self-heal: verdict Active (1), the settle cursor pruned past the
+///    entry, and the full node's sync resumed (its settlement-height gauge
+///    advancing past the frozen value).
+async fn halt_drill_steps(
+    stack: &FullStack,
+    sui_key: &Ed25519PrivateKey,
+    package_id: &str,
+    journal: &mut String,
+) -> Result<()> {
+    let registry_id = wait_for_config_id(stack, "sui", "registry_id").await?;
+    let inbox_id = wait_for_config_id(stack, "sui", "inbox_id").await?;
+    let ops_cap_id = wait_for_config_id(stack, "sui", "ops_cap_id").await?;
+    let inbox: sui_sdk_types::Address = inbox_id.parse().context("parsing the inbox id")?;
+
+    // The full node verifies block signatures, so it needs the sequencer's
+    // public key — the same funded key signs blocks in this stack. Display
+    // and FromStr are paired implementations, so the rendered string parses
+    // back exactly.
+    let sequencer_pubkey = sui_key.public_key().to_string();
+
+    stack
+        .write_full_node_config(&full_node_config_toml(
+            podseq_e2e::walrus::e2e_walrus_config(),
+            SUI_RPC,
+            package_id,
+            &registry_id,
+            &inbox_id,
+            &sequencer_pubkey,
+        ))
+        .context("rendering the full-node config")?;
+    stack
+        .up_full_node()
+        .await
+        .context("bringing up the full-node leg")?;
+    journal.push_str("full-node leg up (reth-full + podseq-full)\n");
+
+    let metrics_http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()?;
+
+    let initial_overdue =
+        wait_for_full_node_status(&metrics_http, stack, 1, Duration::from_secs(240))
+            .await
+            .context("full node never reported an Active deadline verdict")?;
+    journal.push_str(&format!(
+        "verdict Active (overdue {initial_overdue} s) before the drill\n"
+    ));
+    println!("e2e: full node verifying deadlines (verdict Active)");
+
+    narrow_inclusion_window(sui_key, package_id, &registry_id, &inbox_id, &ops_cap_id).await?;
+    journal.push_str("inclusion window narrowed to 60000 ms (request_window_change)\n");
+    println!("e2e: inclusion window narrowed to the 60 s minimum");
+
+    let halt_bytes: Vec<u8> = vec![0xde, 0xad, 0xc0, 0xde];
+    let submit_targets = podseq_sui::inbox::SubmitTargets {
+        package: package_id.parse().context("parsing the package id")?,
+        inbox,
+    };
+    submit_to_inbox_with_retry(sui_key, &submit_targets, &halt_bytes, "halt-drill bytes").await?;
+    println!("e2e: halt-drill bytes submitted; stopping the sequencer");
+    let stopped_at = Instant::now();
+    stack
+        .stop_sequencer()
+        .await
+        .context("stopping the sequencer")?;
+    journal.push_str("sequencer stopped (settle path deliberately halted)\n");
+
+    let overdue = wait_for_full_node_status(&metrics_http, stack, 2, Duration::from_secs(300))
+        .await
+        .context("full node never confirmed the halt")?;
+    println!(
+        "e2e: halt confirmed by the full node after {} s (overdue depth {overdue} s)",
+        stopped_at.elapsed().as_secs()
+    );
+    journal.push_str(&format!(
+        "halt verdict after {} s (overdue depth {overdue} s)\n",
+        stopped_at.elapsed().as_secs()
+    ));
+
+    // Everything frozen that recovery must prove unfrozen: the settled
+    // height (no settles while the sequencer is down) and the on-chain
+    // inclusion cursor.
+    let frozen_height = full_node_gauge(&metrics_http, stack, "podseq_settlement_height")
+        .await?
+        .unwrap_or(0);
+    let reader = podseq_sui::inbox::InboxReader::new(
+        podseq_sui::inbox::SuiInboxTransport::new(SUI_RPC),
+        inbox,
+    );
+    let cursor_before =
+        sui_query_retrying(|| async { reader.status().await.context("reading the inbox status") })
+            .await?
+            .included_count;
+
+    stack
+        .start_sequencer()
+        .await
+        .context("restarting the sequencer")?;
+    println!("e2e: sequencer restarted; waiting for recovery");
+    journal.push_str(&format!(
+        "sequencer restarted (frozen height {frozen_height}, cursor {cursor_before})\n"
+    ));
+
+    let recovery = wait_for_recovery(
+        &metrics_http,
+        stack,
+        &reader,
+        cursor_before,
+        frozen_height,
+        Duration::from_secs(480),
+    )
+    .await
+    .context("full node never observed the recovery")?;
+    println!("e2e: recovery observed: {recovery}");
+    journal.push_str(&format!("recovery: {recovery}\n"));
+    Ok(())
+}
+
+/// One scrape of a gauge off the full node's metrics endpoint.
+async fn full_node_gauge(
+    http: &reqwest::Client,
+    stack: &FullStack,
+    name: &str,
+) -> Result<Option<i64>> {
+    let text = http
+        .get(stack.full_node_metrics_url())
+        .send()
+        .await
+        .context("fetching full-node metrics")?
+        .error_for_status()
+        .context("full-node metrics endpoint returned an error")?
+        .text()
+        .await
+        .context("reading the full-node metrics body")?;
+    Ok(parse_prom_gauge(&text, name))
+}
+
+/// Polls the full node's metrics until `podseq_deadline_status` reads
+/// `want`, returning the overdue depth observed at that moment. Scrape
+/// failures are retried (the container may still be booting); the timeout
+/// carries the last observed verdict and the drill logs.
+async fn wait_for_full_node_status(
+    http: &reqwest::Client,
+    stack: &FullStack,
+    want: i64,
+    timeout: Duration,
+) -> Result<i64> {
+    let deadline = Instant::now() + timeout;
+    let mut last: Option<i64> = None;
+    loop {
+        match full_node_gauge(http, stack, "podseq_deadline_status").await {
+            Ok(v) => last = v,
+            Err(e) => eprintln!("e2e: full-node metrics scrape failed: {e}"),
+        }
+        if last == Some(want) {
+            let overdue = full_node_gauge(http, stack, "podseq_deadline_overdue_seconds")
+                .await?
+                .unwrap_or(0);
+            return Ok(overdue);
+        }
+        if Instant::now() >= deadline {
+            anyhow::bail!(
+                "timeout waiting for podseq_deadline_status = {want} (last observed: {last:?}); \
+                 drill logs follow:\n{}",
+                stack.halt_drill_logs()
+            );
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
+/// Waits for the recovery triple: verdict back to Active, the on-chain
+/// inclusion cursor pruned past `cursor_before`, and the full node's
+/// settlement-height gauge advancing past `frozen_height` (its sync resumed,
+/// not just its verdict). Returns a one-line summary for the journal.
+async fn wait_for_recovery(
+    http: &reqwest::Client,
+    stack: &FullStack,
+    reader: &podseq_sui::inbox::InboxReader<podseq_sui::inbox::SuiInboxTransport>,
+    cursor_before: u64,
+    frozen_height: i64,
+    timeout: Duration,
+) -> Result<String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let status = full_node_gauge(http, stack, "podseq_deadline_status")
+            .await
+            .ok()
+            .flatten();
+        let height = full_node_gauge(http, stack, "podseq_settlement_height")
+            .await
+            .ok()
+            .flatten();
+        let cursor = sui_query_retrying(|| async {
+            reader.status().await.context("reading the inbox status")
+        })
+        .await
+        .ok()
+        .map(|s| s.included_count);
+
+        if status == Some(1)
+            && cursor.is_some_and(|c| c > cursor_before)
+            && height.is_some_and(|h| h > frozen_height)
+        {
+            return Ok(format!(
+                "verdict Active, cursor {cursor_before} -> {}, settlement height {frozen_height} -> {}",
+                cursor.unwrap(),
+                height.unwrap()
+            ));
+        }
+        if Instant::now() >= deadline {
+            anyhow::bail!(
+                "recovery not observed (status {status:?}, cursor {cursor:?} vs {cursor_before}, \
+                 height {height:?} vs {frozen_height}); drill logs follow:\n{}",
+                stack.halt_drill_logs()
+            );
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+}
+
+/// Narrows the inclusion window to the 60 s minimum via
+/// `settlement::request_window_change`, driven by the deployer key holding
+/// the minted `OpsCap` — the cold-custody authority the hot sequencer key
+/// cannot bypass. Same rebuild-and-retry shape as [`sui_deposit`]: the
+/// funded key's gas coin races settlement's ongoing commits.
+async fn narrow_inclusion_window(
+    key: &Ed25519PrivateKey,
+    package_id: &str,
+    registry_id: &str,
+    inbox_id: &str,
+    ops_cap_id: &str,
+) -> Result<()> {
+    use sui_rpc::proto::sui::rpc::v2::ExecuteTransactionRequest;
+
+    let sender = key.public_key().derive_address();
+    let mut rpc = sui_rpc::Client::new(SUI_RPC).map_err(|e| anyhow!("sui rpc: {e}"))?;
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut backoff = Duration::from_millis(500);
+    loop {
+        let mut builder = TransactionBuilder::new();
+        let registry = builder.object(ObjectInput::new(
+            registry_id.parse().context("parsing the registry id")?,
+        ));
+        let inbox = builder.object(ObjectInput::new(
+            inbox_id.parse().context("parsing the inbox id")?,
+        ));
+        let clock = builder.object(ObjectInput::new(podseq_sui::deadline::SUI_CLOCK_ID));
+        let window = builder.pure(&60_000u64);
+        let delay = builder.pure(&0u64);
+        let ops = builder.object(ObjectInput::new(
+            ops_cap_id.parse().context("parsing the ops cap id")?,
+        ));
+        builder.move_call(
+            Function::new(
+                package_id.parse().context("parsing the package id")?,
+                Identifier::new("settlement").map_err(|e| anyhow!("{e}"))?,
+                Identifier::new("request_window_change").map_err(|e| anyhow!("{e}"))?,
+            ),
+            vec![registry, inbox, clock, window, delay, ops],
+        );
+        builder.set_sender(sender);
+
+        let attempt = async {
+            let tx = builder
+                .build(&mut rpc)
+                .await
+                .map_err(|e| anyhow!("build: {e}"))?;
+            let signature = key
+                .sign_transaction(&tx)
+                .map_err(|e| anyhow!("sign: {e}"))?;
+            let response = rpc
+                .execute_transaction_and_wait_for_checkpoint(
+                    ExecuteTransactionRequest::new(tx.into())
+                        .with_signatures(vec![signature.into()]),
+                    Duration::from_secs(30),
+                )
+                .await
+                .map_err(|e| anyhow!("execute: {e}"))?;
+            Ok::<_, anyhow::Error>(response.into_inner())
+        };
+
+        match attempt.await {
+            Ok(response) => {
+                let status = response.transaction().effects().status().clone();
+                if !status.success() {
+                    bail!(
+                        "window narrowing failed: {}",
+                        status.error().description.clone().unwrap_or_default()
+                    );
+                }
+                return Ok(());
+            }
+            Err(e) => {
+                let msg = format!("{e}");
+                let object_conflict = msg.contains("unavailable for consumption")
+                    || msg.contains("already locked by a different transaction")
+                    || msg.contains("ObjectDeleted")
+                    || msg.contains("could not find the referenced object")
+                    || msg.contains("provided version doesn't match");
+                if !object_conflict || Instant::now() >= deadline {
+                    return Err(e).context("narrowing the inclusion window");
+                }
+                eprintln!("e2e: window narrowing retrying (object conflict): {msg}");
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(Duration::from_secs(1));
+            }
+        }
+    }
 }
 
 /// Submits raw bytes to the Sui inbox, retrying like `sui_deposit`: the

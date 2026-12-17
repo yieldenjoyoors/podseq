@@ -27,10 +27,11 @@ written note in this file.
       the bumped tree — the wave carries its own acceptance evidence.
 - [ ] 5 consecutive green scheduled e2e-full runs (funding, compose-up, DA leg,
       forced-inclusion drill, carrier drill, settle — the whole pipeline).
-      Count: 1 (2026-12-14 scheduled run). The 2026-12-15 scheduled instance
-      had not fired by 2026-12-16 02:00 UTC; recent schedule runs fire 15–18 h
-      past their nominal cron (GitHub drift). Next session re-checks; the
-      push-tip run on the same tree is green in the meantime.
+      Count: 3. The 2026-12-14 scheduled run (#502 on `49bf592`) was the
+      first; #506 (2026-12-16 01:45 UTC) and #507 (2026-12-16 16:30 UTC)
+      followed green job-for-job on `41b640b`, including the full-stack e2e
+      leg both times. (The 2026-12-15 scheduled instance never fired —
+      GitHub schedule drift; the 12-16 runs bracket it.)
 - [x] Record loadgen baseline numbers (throughput, latency percentiles) in
       docs; re-run after each sequencer change that could move them.
       Baseline recorded in `e2e/README.md` (Loadgen baseline section) from the
@@ -60,7 +61,15 @@ written note in this file.
       commit → activate via the chain-published package pointer, sequencer and
       relayer following live.
 - [ ] Full-node deadline verification exercised against a deliberately
-      misbehaving settle path (drill, not just fuzz).
+      misbehaving settle path (drill, not just fuzz). (Started 2026-12-17:
+      a full-node halt drill is queued on `e2e/full-node-halt-drill` —
+      a second podseq in mode="full" against its own Reth, verifying from
+      Sui + Walrus alone; the deployer's OpsCap narrows the window to the
+      60 s minimum; a forced entry meets a deliberately stopped sequencer
+      and the drill requires the verdict to move 1 → 2 → 1 around it, with
+      the cursor pruned and the full node's sync resumed. Gated locally;
+      left unticked until a scheduled e2e-full run passes it against a
+      live stack.)
 
 ## Phase 2 — Production readiness (February 2027)
 
