@@ -753,11 +753,14 @@ volumes:
             &self.project,
             &self.workdir,
             &[
+                // `--profile` is a top-level compose v2 flag: it must come
+                // BEFORE the `up` subcommand, or compose rejects it
+                // ("unknown flag: --profile" — seen on CI run 49950523569).
+                "--profile",
+                "fullnode",
                 "up",
                 "-d",
                 "--quiet-pull",
-                "--profile",
-                "fullnode",
                 "reth-full",
                 "podseq-full",
             ],
