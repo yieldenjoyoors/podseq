@@ -27,11 +27,13 @@ written note in this file.
       the bumped tree — the wave carries its own acceptance evidence.
 - [ ] 5 consecutive green scheduled e2e-full runs (funding, compose-up, DA leg,
       forced-inclusion drill, carrier drill, settle — the whole pipeline).
-      Count: 3. The 2026-12-14 scheduled run (#502 on `49bf592`) was the
+      Count: 4. The 2026-12-14 scheduled run (#502 on `49bf592`) was the
       first; #506 (2026-12-16 01:45 UTC) and #507 (2026-12-16 16:30 UTC)
       followed green job-for-job on `41b640b`, including the full-stack e2e
-      leg both times. (The 2026-12-15 scheduled instance never fired —
-      GitHub schedule drift; the 12-16 runs bracket it.)
+      leg both times; the 2026-12-17 12:07 UTC run (50049057067 on `642c7e4`)
+      made it four — green job-for-job, full-stack leg included. (The
+      2026-12-15 scheduled instance never fired — GitHub schedule drift; the
+      12-16 runs bracket it.)
 - [x] Record loadgen baseline numbers (throughput, latency percentiles) in
       docs; re-run after each sequencer change that could move them.
       Baseline recorded in `e2e/README.md` (Loadgen baseline section) from the
@@ -48,7 +50,7 @@ written note in this file.
 - [ ] 14-day continuous testnet soak: sequencer + full node running
       uninterrupted; daily rotation drill; weekly halt/recovery drill; every
       incident post-mortemed in the session report. (Green scheduled-run
-      streak: 3 of 5 as of 2026-12-17 — the 12-15 scheduled instance never
+      streak: 4 of 5 as of 2026-12-18 — the 12-15 scheduled instance never
       fired; schedule drift is under watch.)
 - [x] Runbook v1 in docs: deploy, monitor, rotate keys, halt, recover —
       written against the actual binaries and config surface, not plans.

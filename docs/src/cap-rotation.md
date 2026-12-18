@@ -231,7 +231,9 @@ programmable transaction block, so the two rotations cannot drift apart.
 | `entomb_upgrade_cap(cap, registry, ops)`                                        | `OpsCap` holder | cap bound to this object; rotation state live; slot empty (`E_UPGRADE_CAP_PRESENT`) — moves the package's `UpgradeCap` under steering custody (see upgrade custody) |
 | `authorize_package_upgrade(registry, ops, policy, digest)`                      | `OpsCap` holder | cap bound to this object; slot present (`E_NO_UPGRADE_CAP`) — issues the framework upgrade ticket; the ticket/receipt hot potatoes make the upgrade one atomic PTB |
 | `commit_package_upgrade(registry, ops, receipt)`                                | `OpsCap` holder | consumes the upgrade receipt, finalizing the upgrade on the entombed cap |
-| `activate_package(registry, ops, id)`                                            | `OpsCap` holder | records `id` as the active package in a Registry dynamic field (`PackageActivated` event) — composed in the upgrade ceremony's own block with the `Upgrade` command's new-id output, so the pointer cannot name a package that block did not install |
+| `set_active_pointer(registry, ops, id)`                                          | `OpsCap` holder | advances the chain-published active-package pointer: a Registry dynamic field keyed by a raw `vector<u8>` (`PackageActivated` event). The stdlib key type has no defining package, so readers derive a stable field id across upgrades (see upgrade continuity) |
+| `commit_and_activate_pointer(registry, ops, receipt)`                            | `OpsCap` holder | consumes the receipt AND advances the raw pointer in the same block — the single-PTB ceremony once the deployed build carries it (v3 on) |
+| `activate_package(registry, ops, id)` / `commit_and_activate_package_upgrade(…)` | `OpsCap` holder | the typed-key twins of the rows above; kept deployed for compatibility but dead weight — a typed dynamic-field key re-addresses with the defining package, so a pointer written by an upgraded module is invisible to origin-key readers (found live 2026-12-17) |
 | `restrict_package_upgrades(registry, ops, policy)`                              | `OpsCap` holder | only the framework `additive`/`dep_only` tiers (`E_TOO_PERMISSIVE` otherwise); the framework rejects any loosening |
 | `request_window_change(registry, inbox, clock, new_window_ms, delay_ms, ops)`  | `OpsCap` holder | cap bound to this object; window within `[1 min, 1 h]`; a widening waits out `delay_ms` (10 min–7 d) before it applies, a narrowing lands in the same transaction (see force inclusion) |
 | `cancel_window_change(registry, inbox, ops)`                                    | `OpsCap` holder | drops a staged widening before its timelock elapses |
@@ -447,15 +449,37 @@ still spends upgrades — the same exposure every Sui deployment has by default.
 Move calls do not route from the original package id to later versions, so an
 upgrade moves the address every caller must resolve — previously by hand-editing
 each node's config (the live upgrade exercise's first finding). The upgrade
-ceremony now records it on chain: its PTB is
-`authorize → Upgrade → commit_package_upgrade → activate_package`, where the
-`activate_package` command receives the `Upgrade` command's new-package-id
-output as its argument. The pointer therefore cannot name a package the same
-transaction did not install, and an upgraded package is live for followers the
-moment the block lands. The pointer lives in a Registry dynamic field keyed by
-`settlement::PackageKey`; the key type is defined by the ORIGIN package and
-survives upgrades untouched, so a reader's derived field id is stable.
-`settlement::active_package` returns `none` while the package has never been
+ceremony now records the active id on chain: a Registry dynamic field holding
+the current package address, which consumers read instead of config.
+
+The field is keyed by a raw `vector<u8>` (`b"active_package_pointer"`), not by
+a typed struct. Dynamic-field keys are hashed together with their key type, and
+a struct's type identity includes the package that defines it — the
+2026-12-17 live rehearsal found that a pointer written by the upgraded module
+under `settlement::PackageKey` re-addresses with the new package and is
+invisible to readers deriving the key from the origin one. A stdlib
+`vector<u8>` key has no defining package, so the derived field id is stable
+across upgrades: Rust readers compute it from the Registry id alone
+(`podseq_sui::package_pointer::package_pointer_field_id`, the `vector<u8>`
+type tag plus the BCS-encoded key). The typed twins — `activate_package`,
+`commit_and_activate_package_upgrade`, `settlement::active_package` — remain
+deployed for compatibility and are dead weight.
+
+The ceremony is two transactions on the current protocol, because the `Upgrade`
+command produces a single output (the receipt); a ceremony consuming a second
+output (the new package id) aborts with `SecondaryIndexOutOfBounds`, which the
+same rehearsal caught live. Transaction one runs
+`authorize_package_upgrade → Upgrade → commit_package_upgrade` — all
+origin-package functions, since calls inside an upgrade transaction resolve
+against the pre-upgrade version, and one that only exists in the new build
+aborts `FunctionNotFound`. Transaction two runs `set_active_pointer` with the
+id from transaction one's effects; between the two, the package is committed
+but not yet pointed, and followers keep the origin id for that one
+transaction. Once the deployed build carries `commit_and_activate_pointer`
+(v3 on), ceremonies collapse back into one PTB —
+`authorize → Upgrade → commit_and_activate_pointer` — where the receipt names
+the new id, so the pointer cannot name a package the block did not install.
+`settlement::active_pointer` returns `none` while the package has never been
 upgraded — the configured origin id is active.
 
 Consumers follow the pointer instead of editing config:

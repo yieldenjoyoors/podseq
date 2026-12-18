@@ -95,9 +95,15 @@ public key (base64), settlement resumes, `deadline_status` returns to 1.
 
 ### Upgrading the Move package
 
-The upgrade ceremony order is: authorize → Upgrade → commit → **activate**
-(consuming the Upgrade command's outputs in-block), all through the ops cap.
-The Registry publishes the active package id on-chain, and nodes follow it
+The current protocol makes the ceremony two transactions, all through the ops
+cap: transaction one runs authorize → Upgrade → commit (origin-package
+functions only — calls inside the upgrade transaction resolve against the
+pre-upgrade version, so a function that only exists in the new build aborts),
+transaction two advances the chain-published active-package pointer
+(`set_active_pointer`) with the id from transaction one's effects. Once the
+deployed build carries `commit_and_activate_pointer`, that call collapses the
+pointer advance into transaction one and the ceremony is a single PTB again.
+The Registry publishes the active package id on chain, and nodes follow it
 (`sui.follow_package_pointer = true` by default — the sequencer re-reads it
 per settle attempt, the relayer per relay pass; a failed read keeps the
 current package and never pauses settling). The configured
