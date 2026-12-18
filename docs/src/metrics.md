@@ -167,3 +167,11 @@ only (no auth of its own): port 9090 on the testnet stack, 9190 on the
 mainnet stack, which shifts every host port by +100 so the two stacks can run
 monitoring at the same time. A pre-built Grafana dashboard config lives at
 `grafana/podseq-dashboard.json`.
+
+The rules are also exercised against a live stack: the full-stack e2e brings
+this profile up mid-run, requires every committed rule to load and evaluate
+clean, and requires the alerts the halt drill makes true — the sequencer
+target going down, the full node's deadline verdict reaching 2 — to actually
+reach `pending` in Prometheus, not just parse. The run writes
+`monitoring-journal.txt` (rule count + observed alerts) into the
+`e2e-fullstack-evidence` artifact.

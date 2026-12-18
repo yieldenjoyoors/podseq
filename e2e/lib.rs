@@ -15,11 +15,16 @@ use anyhow::{bail, Context, Result};
 
 pub mod faucet;
 pub mod loadgen;
+pub mod monitoring;
 pub mod run_budget;
 pub mod walrus;
 
 /// Reth image tag pinned for reproducible CI runs.
 pub const RETH_IMAGE: &str = "ghcr.io/paradigmxyz/reth:v2.7.0";
+
+/// Prometheus image pinned to the same tag the production compose
+/// (`docker-compose.yml`) and CI's promtool check use.
+pub const PROMETHEUS_IMAGE: &str = "prom/prometheus:v3.17.0";
 
 /// Polling interval when waiting for an endpoint to become reachable.
 const POLL: Duration = Duration::from_millis(500);
@@ -189,7 +194,7 @@ fn compose_failure_message(what: &str, code: i32, stdout: &str, stderr: &str) ->
 
 /// The images the full stack needs, in pull order (reth is the large one).
 fn pull_plan() -> Vec<&'static str> {
-    vec![RETH_IMAGE, walrus::WALRUS_IMAGE]
+    vec![RETH_IMAGE, walrus::WALRUS_IMAGE, PROMETHEUS_IMAGE]
 }
 
 /// Runs `docker pull` for each stack image ahead of `compose up`, so a
@@ -412,6 +417,16 @@ impl FullStack {
             workdir.join("reth-genesis.json"),
         )?;
 
+        // Monitoring leg files: the committed rules file is the artifact under
+        // test and mounts verbatim; the scrape config is rendered for this
+        // stack's service names and metrics ports (relative paths must live in
+        // the workdir for the bind mounts to resolve).
+        std::fs::copy(
+            repo_root.join("docker/prometheus-rules.yml"),
+            workdir.join("prometheus-rules.yml"),
+        )?;
+        std::fs::write(workdir.join("prometheus.yml"), prometheus_scrape_config())?;
+
         // JWT secret generated in Rust (the shell `od | tr` pipeline is fragile
         // across `od` implementations and produced a 65-char key in CI once).
         std::fs::write(workdir.join("jwt.hex"), random_hex_32())?;
@@ -428,7 +443,9 @@ impl FullStack {
         // podseq.toml` against a TOML file. The Walrus leg points at the
         // in-stack daemon (see `walrus::prepare_wallet` below).
         let podseq_toml = format!(
-            r#"[reth]
+            r#"mode = "sequencer"
+
+[reth]
 engine_url = "http://reth:8551"
 rpc_url = "http://reth:8545"
 jwt_path = "/jwt/jwt.hex"
@@ -444,12 +461,15 @@ key_path = "/secrets/sui.key"
 [sequencer]
 block_time_ms = 5000
 
+[metrics]
+# The monitoring leg scrapes this endpoint over the compose network.
+enabled = true
+listen_addr = "0.0.0.0:9090"
+
 [bridge]
 enabled = true
 l2_relayer_key_path = "/secrets/relayer.key"
 l2_carrier_key_path = "/secrets/relayer.key"
-
-mode = "sequencer"
 "#,
             walrus::e2e_walrus_config()
         );
@@ -580,11 +600,32 @@ mode = "sequencer"
     restart: "on-failure"
     profiles: ["fullnode"]
 
+  # ---------------------------------------------------------------------------
+  # The monitoring leg: the committed alert ruleset evaluated against this
+  # live stack. Scrapes the sequencer (podseq:9090) and, once the halt drill
+  # brings the full-node leg up, the full node (podseq-full:9464); the rules
+  # file is the committed docker/prometheus-rules.yml, mounted verbatim.
+  # ---------------------------------------------------------------------------
+
+  prometheus:
+    image: {prometheus_image}
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+    ports:
+      - "{prometheus_port}:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro,z
+      - ./prometheus-rules.yml:/etc/prometheus/prometheus-rules.yml:ro,z
+    restart: "no"
+    profiles: ["monitoring"]
+
 volumes:
   reth-data:
   reth-full-data:
 "#,
             full_metrics_port = FULL_NODE_METRICS_PORT,
+            prometheus_image = PROMETHEUS_IMAGE,
+            prometheus_port = PROMETHEUS_PORT,
             reth_image = RETH_IMAGE,
             rpc_port = rpc_port,
             engine_port = engine_port,
@@ -768,6 +809,34 @@ volumes:
             "compose-up-fullnode.txt",
         )
         .await
+    }
+
+    /// Brings up the monitoring leg: Prometheus under the "monitoring"
+    /// profile, scraping the sequencer and, once the drill starts it, the
+    /// full node. `--profile` is a top-level compose v2 flag: it must come
+    /// BEFORE the `up` subcommand, or compose rejects it
+    /// ("unknown flag: --profile" — seen on CI run 49950523569).
+    pub async fn up_monitoring(&self) -> Result<()> {
+        compose_control(
+            &self.project,
+            &self.workdir,
+            &[
+                "--profile",
+                "monitoring",
+                "up",
+                "-d",
+                "--quiet-pull",
+                "prometheus",
+            ],
+            "docker compose up monitoring leg",
+            "compose-up-monitoring.txt",
+        )
+        .await
+    }
+
+    /// Host URL of the monitoring leg's Prometheus (HTTP API v1 + UI).
+    pub fn prometheus_url(&self) -> String {
+        format!("http://127.0.0.1:{PROMETHEUS_PORT}")
     }
 
     /// Stops the sequencer container: the drill's deliberately misbehaving
@@ -1540,6 +1609,10 @@ pub fn write_evidence(dir: &Path, file: &str, content: &str) -> Result<()> {
 /// concurrent stack cannot collide.
 pub const FULL_NODE_METRICS_PORT: u16 = 18781;
 
+/// Host port the monitoring leg's Prometheus publishes its API and UI on,
+/// spaced from the other stack ports for the same reason.
+pub const PROMETHEUS_PORT: u16 = 18791;
+
 /// Extracts a gauge sample from Prometheus text-exposition output.
 ///
 /// Returns the value of the LAST `name <value>` line — a polled snapshot
@@ -1554,6 +1627,28 @@ pub fn parse_prom_gauge(text: &str, name: &str) -> Option<i64> {
         .filter_map(|value| value.parse::<f64>().ok())
         .next_back()
         .map(|v| v as i64)
+}
+
+/// Renders the e2e Prometheus scrape config: the production cadence and rule
+/// mount (`docker/prometheus.yml`), pointed at this stack's service names —
+/// the sequencer's endpoint (`podseq:9090`, the production default port) and
+/// the halt drill's full node (`podseq-full:9464`, the port the drill's
+/// config binds). The full-node target reads `down` until the drill brings
+/// that leg up; Prometheus treats a not-yet-created service exactly that way.
+#[must_use]
+pub fn prometheus_scrape_config() -> &'static str {
+    r#"global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - /etc/prometheus/prometheus-rules.yml
+
+scrape_configs:
+  - job_name: podseq
+    static_configs:
+      - targets: ["podseq:9090", "podseq-full:9464"]
+"#
 }
 
 /// Renders the full-node config TOML the halt drill runs.
@@ -1747,11 +1842,12 @@ mod tests {
     }
 
     #[test]
-    fn pull_plan_lists_both_stack_images() {
+    fn pull_plan_lists_every_stack_image() {
         let plan = super::pull_plan();
-        assert_eq!(plan.len(), 2, "{plan:?}");
+        assert_eq!(plan.len(), 3, "{plan:?}");
         assert_eq!(plan[0], super::RETH_IMAGE);
         assert_eq!(plan[1], super::walrus::WALRUS_IMAGE);
+        assert_eq!(plan[2], super::PROMETHEUS_IMAGE);
     }
 
     /// Mirrors the exposition shape the node actually serves: HELP/TYPE

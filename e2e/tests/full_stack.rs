@@ -31,6 +31,7 @@ use podseq_e2e::eth::{
     eth_balance_of, eth_call_address, eth_call_bool, eth_chain_id, eth_gas_price,
     eth_get_transaction_count, rpc_call,
 };
+use podseq_e2e::monitoring::{watch_alerts, Monitor};
 use podseq_e2e::run_budget;
 use podseq_e2e::{
     da_leg_summary, full_node_config_toml, parse_prom_gauge, require_docker, resolve_log_dir,
@@ -335,14 +336,74 @@ async fn full_stack_produces_settles_and_serves_blobs() -> Result<()> {
     );
     println!("e2e: load phase within bounds");
 
-    // ---- Full-node halt drill: the K3 deadline gate exercised against a
-    // ---- deliberately stopped settle path, then recovery — the halt/
-    // ---- recovery drill the soak phase runs, automated here. Runs last:
-    // ---- narrowing the window must not affect the legs above.
-    run_full_node_halt_drill(&stack, &sui_key, &package_id)
+    // ---- Monitoring + halt drill: the committed alert ruleset evaluated
+    // ---- against this live stack while the halt drill runs. Prometheus
+    // ---- comes up first and must load every rule clean and scrape the
+    // ---- sequencer; the drill's stop window then makes PodseqTargetDown
+    // ---- true (the sequencer target goes down) and the full node's
+    // ---- deadline verdict at 2 makes PodseqForceInclusionHalt true. The
+    // ---- leg asserts both alerts actually reach pending/firing in
+    // ---- Prometheus — the rules evaluate on real samples, not just parse.
+    stack
+        .up_monitoring()
         .await
-        .context("full-node halt drill failed")?;
+        .context("bringing up the monitoring leg")?;
+    let monitor = Monitor::new(stack.prometheus_url()).context("building the monitor")?;
+    monitor
+        .wait_ready(Duration::from_secs(120))
+        .await
+        .context("prometheus never became ready")?;
+    let rule_count = monitor
+        .wait_rules_healthy(Duration::from_secs(120))
+        .await
+        .context("the committed alert rules never loaded clean")?;
+    println!("e2e: {rule_count} alert rules loaded and evaluating clean");
+    monitor
+        .wait_targets_up(&["podseq:9090"], Duration::from_secs(120))
+        .await
+        .context("prometheus never scraped the sequencer target")?;
+    println!("e2e: prometheus scraped the sequencer target");
+
+    // The watcher runs alongside the drill and self-terminates above the
+    // drill's own worst case (~15 min of internal timeouts), so a hung drill
+    // fails through its own budgets and a hung query never blocks the test.
+    let (alert_watch, drill) = tokio::join!(
+        watch_alerts(&monitor, Duration::from_secs(1500), Duration::from_secs(8)),
+        run_full_node_halt_drill(&stack, &sui_key, &package_id),
+    );
+    drill.context("full-node halt drill failed")?;
     println!("e2e: full node confirmed the halt and the recovery end to end");
+
+    // Recovery unfroze both scrape targets (the sequencer restarted; the
+    // full node never stopped) and both drill-made alerts were evaluated.
+    monitor
+        .wait_targets_up(
+            &["podseq:9090", "podseq-full:9464"],
+            Duration::from_secs(120),
+        )
+        .await
+        .context("scrape targets never all came back up after recovery")?;
+    for alert in ["PodseqTargetDown", "PodseqForceInclusionHalt"] {
+        assert!(
+            alert_watch.saw(alert),
+            "{alert} never reached pending/firing in prometheus during the halt drill; \
+             observed: {}",
+            alert_watch.summary()
+        );
+    }
+    println!(
+        "e2e: alerts observed during the halt drill: {}",
+        alert_watch.summary()
+    );
+    let _ = write_evidence(
+        &resolve_log_dir(stack.project_name()),
+        "monitoring-journal.txt",
+        &format!(
+            "monitoring leg\nalert rules loaded clean: {rule_count}\n\
+             alerts observed during the halt drill: {}\n",
+            alert_watch.summary()
+        ),
+    );
 
     Ok(())
 }

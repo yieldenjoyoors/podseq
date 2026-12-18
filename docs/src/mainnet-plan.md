@@ -59,9 +59,15 @@ written note in this file.
       tracker-gate verdicts, DA publish lag, settle cursor age) mapped to
       concrete alert rules with owners. (Started 2026-12-16: a committed
       ruleset, `docker/prometheus-rules.yml`, with its scrape config and a
-      `monitoring` compose profile, is queued on `ops/alert-rules`, promtool-
+      `monitoring` compose profile, landed on main as `41b640b`, promtool-
       checked in CI; owner labels assigned per signal class. Left unticked
-      until a soak run exercises the rules against a live stack.)
+      until a soak run exercises the rules against a live stack. The
+      live-stack exercise itself is now automated: the full-stack e2e brings
+      the monitoring profile up mid-run, requires every rule to load and
+      evaluate clean and the halt drill's two alert windows
+      (`PodseqTargetDown`, `PodseqForceInclusionHalt`) to reach `pending` in
+      Prometheus — queued on `ops/monitoring-e2e-leg`, unticked until its
+      first green scheduled run.)
 - [x] Upgrade ceremony rehearsal end-to-end on testnet: authorize → upgrade →
       commit → activate via the chain-published package pointer, sequencer and
       relayer following live. **Executed live 2026-12-17** — the rehearsal

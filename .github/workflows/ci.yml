@@ -147,8 +147,10 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       # The tests bring up their own Reth container via docker compose.
+      # --lib covers the harness's unit tests (parsers, config renders) that
+      # no integration target exercises.
       - name: Run e2e tests
-        run: cargo test -p podseq-e2e --no-fail-fast --test engine_integration --test bridge_bootstrap -- --test-threads=1 --nocapture
+        run: cargo test -p podseq-e2e --no-fail-fast --lib --test engine_integration --test bridge_bootstrap -- --test-threads=1 --nocapture
 
   # Runs on every PR/push (non-blocking) and on the daily schedule + manual dispatch (blocking).
   e2e-full:
