@@ -30,3 +30,4 @@ broadcast/
 
 # local e2e evidence dumps (CI uploads them as artifacts instead)
 e2e-logs/
+docs/book/
