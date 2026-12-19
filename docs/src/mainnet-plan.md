@@ -27,13 +27,26 @@ written note in this file.
       the bumped tree — the wave carries its own acceptance evidence.
 - [ ] 5 consecutive green scheduled e2e-full runs (funding, compose-up, DA leg,
       forced-inclusion drill, carrier drill, settle — the whole pipeline).
-      Count: 4. The 2026-12-14 scheduled run (#502 on `49bf592`) was the
-      first; #506 (2026-12-16 01:45 UTC) and #507 (2026-12-16 16:30 UTC)
+      Count: 0 (reset). The 2026-12-14 scheduled run (#502 on `49bf592`) was
+      the first; #506 (2026-12-16 01:45 UTC) and #507 (2026-12-16 16:30 UTC)
       followed green job-for-job on `41b640b`, including the full-stack e2e
       leg both times; the 2026-12-17 12:07 UTC run (50049057067 on `642c7e4`)
-      made it four — green job-for-job, full-stack leg included. (The
-      2026-12-15 scheduled instance never fired — GitHub schedule drift; the
-      12-16 runs bracket it.)
+      made it four. The 2026-12-18 11:47 UTC run (50288921108, same commit
+      `642c7e4`) went red in the walrus-funding phase — a testnet faucet
+      drain window let a fresh daemon wallet collect only 7 of its 10 SUI
+      target through 12 refill rounds (1680 s), and the phase bailed. Same
+      commit was green the day before, so this is infrastructure, not a code
+      regression; triaged from the evidence artifact. (The 2026-12-15
+      scheduled instance never fired — GitHub schedule drift; the 12-16 runs
+      bracket it.) The streak restarts at the next green run.
+- [ ] Walrus funding leaves the run's critical path: the funded key (a repo
+      secret, so its balance carries across runs) tops up in the preflight to
+      the combined budget (operator course + walrus targets, 16 SUI) and
+      `fund_wallet` moves the fresh daemon wallet's deficit in one transfer
+      PTB, with the faucet kept as fallback — a faucet drain window can no
+      longer starve the funding phase mid-run. Queued 2026-12-19 on
+      `ops/walrus-funding-operator-transfer`; unticked until its first green
+      scheduled run.
 - [x] Record loadgen baseline numbers (throughput, latency percentiles) in
       docs; re-run after each sequencer change that could move them.
       Baseline recorded in `e2e/README.md` (Loadgen baseline section) from the

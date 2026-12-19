@@ -383,9 +383,11 @@ impl FullStack {
     /// workdir, and starts Reth + the Walrus daemon + podseq. Returns once all
     /// three answer HTTP.
     ///
-    /// The Walrus daemon is funded before the stack starts: faucet-PoW SUI
-    /// tops the wallet to the funding targets, then `walrus get-wal` exchanges
-    /// WAL at the official testnet exchange (see [`walrus`]).
+    /// The Walrus daemon is funded before the stack starts: the operator key
+    /// transfers the wallet's deficit in one PTB (its balance carries across
+    /// runs, so the usual path needs no faucet), the faucet covers any
+    /// remainder, then `walrus get-wal`'s exchange swap runs as our own PTB
+    /// (see [`walrus`]).
     ///
     /// Errors if no funded key is available — the full-stack test requires one.
     pub async fn start(rpc_port: u16, engine_port: u16, walrus_port: u16) -> Result<Self> {
@@ -646,6 +648,7 @@ volumes:
             "https://fullnode.testnet.sui.io:443",
             faucet::TESTNET_FAUCET,
             Some(&resolve_log_dir(&project)),
+            Some(sui_key.as_str()),
         )
         .await;
         phases.push(timer.finish());

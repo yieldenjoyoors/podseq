@@ -63,6 +63,8 @@ use sui_sdk_types::Address;
 use sui_sdk_types::Identifier;
 use sui_transaction_builder::{Function, ObjectInput, TransactionBuilder};
 
+use crate::run_budget::operator_run_budget_mist;
+
 /// Walrus client image carrying the full `walrus` binary (daemon, get-wal).
 /// The floating `testnet` tag tracks the release Walrus validates against the
 /// current testnet protocol, the same posture as the pinned-then-pulled Reth
@@ -530,6 +532,72 @@ epochs = 3
 "#
 }
 
+/// SUI the operator key may move to the walrus wallet: never more than the
+/// wallet's deficit (the faucet covers whatever the transfer leaves), and
+/// never past the operator's own run course — the node's deploy + settle
+/// spend rides the same balance.
+#[must_use]
+pub fn operator_transfer_amount(
+    operator_balance_mist: u64,
+    wallet_deficit_mist: u64,
+    operator_reserve_mist: u64,
+) -> u64 {
+    operator_balance_mist
+        .saturating_sub(operator_reserve_mist)
+        .min(wallet_deficit_mist)
+}
+
+/// Appends a plain SUI transfer to `builder`: `SplitCoins` from the Gas input
+/// (balance-model wallets hold no coin objects) followed by `TransferObjects`
+/// moving the split coin to `recipient`. Leftover balance stays on the sender.
+pub fn append_sui_transfer(builder: &mut TransactionBuilder, recipient: Address, amount_mist: u64) {
+    let amount = builder.pure(&amount_mist);
+    let gas = builder.gas();
+    let coins = builder.split_coins(gas, vec![amount]);
+    let to = builder.pure(&recipient);
+    builder.transfer_objects(coins, to);
+}
+
+/// Builds, signs, and executes a SUI transfer from the operator key to
+/// `recipient`, waiting for checkpoint inclusion. This is how the run moves
+/// the walrus wallet's funding from the persisted operator key without
+/// touching the faucet (the 2026-12-18 scheduled run died mid-run when a
+/// faucet drain window starved the fresh wallet's refill).
+///
+/// # Errors
+///
+/// Rpc/build/signature errors; an on-chain abort arrives as an execution
+/// error.
+pub async fn transfer_sui_from_operator(
+    rpc_url: &str,
+    key: &Ed25519PrivateKey,
+    recipient: Address,
+    amount_mist: u64,
+) -> Result<()> {
+    let sender = key.public_key().derive_address();
+    let mut rpc = RpcClient::new(rpc_url)
+        .map_err(|e| anyhow::anyhow!("rpc client: {e}"))
+        .context("building the rpc client")?;
+    let mut builder = TransactionBuilder::new();
+    builder.set_sender(sender);
+    append_sui_transfer(&mut builder, recipient, amount_mist);
+    let tx = builder
+        .build(&mut rpc)
+        .await
+        .context("building the operator transfer PTB")?;
+    let digest = tx.digest().to_string();
+    let signature = key
+        .sign_transaction(&tx)
+        .context("signing the transfer PTB")?;
+    rpc.execute_transaction_and_wait_for_checkpoint(
+        ExecuteTransactionRequest::new(tx.into()).with_signatures(vec![signature.into()]),
+        TX_WAIT,
+    )
+    .await
+    .with_context(|| format!("executing the operator transfer PTB {digest}"))?;
+    Ok(())
+}
+
 /// The SUI amount to swap for WAL: everything above the gas floor, capped at
 /// the WAL target. `None` when the balance leaves nothing above the floor to
 /// swap.
@@ -539,22 +607,36 @@ fn swap_amount(balance_mist: u64, targets: &FundingTargets) -> Option<u64> {
     (swap > 0).then_some(swap)
 }
 
-/// Funds the daemon wallet for a run: tops SUI up to the targets through the
-/// release-profile faucet helper (the PoW grind must outrun the checkpoint
-/// freshness window), then exchanges WAL through our own swap PTB — see the
-/// module docs for why `walrus get-wal` cannot spend a faucet-funded balance.
+/// Funds the daemon wallet for a run. First the operator key transfers the
+/// deficit toward the targets in one PTB — the funded key is a repo secret
+/// whose balance carries across runs, so this needs no faucet on the
+/// critical path (a faucet drain window stranded a fresh wallet 7 of 10 SUI
+/// short through 12 refill rounds and killed the 2026-12-18 scheduled run).
+/// Any remainder still goes through the release-profile faucet helper (the
+/// PoW grind must outrun the checkpoint freshness window), then the WAL
+/// exchange runs through our own swap PTB — see the module docs for why
+/// `walrus get-wal` cannot spend a faucet-funded balance.
 pub async fn fund_wallet(
     wallet_address: &str,
     keystore_path: &Path,
     rpc_url: &str,
     faucet_url: &str,
     evidence_dir: Option<&Path>,
+    operator_key: Option<&str>,
 ) -> Result<()> {
     let targets = FundingTargets::defaults();
     let before = podseq_sui::settlement::sui_balance(rpc_url, wallet_address)
         .await
         .context("checking the walrus wallet SUI balance")?;
-    let rounds = refill_rounds_needed(before, &targets);
+    fund_from_operator(rpc_url, operator_key, wallet_address, before, &targets).await;
+    // Re-read AFTER the operator transfer: a fresh CI wallet holds nothing,
+    // so deciding the refill from the pre-transfer read over-grinds the
+    // faucet for a deficit the transfer just closed (and the 2026-11-27
+    // failure showed the swap must see the post-funding balance too).
+    let mut balance = podseq_sui::settlement::sui_balance(rpc_url, wallet_address)
+        .await
+        .context("re-reading the walrus wallet SUI balance after the funding")?;
+    let rounds = refill_rounds_needed(balance, &targets);
     if rounds > 0 {
         refill_wallet(
             rpc_url,
@@ -565,14 +647,13 @@ pub async fn fund_wallet(
             evidence_dir,
         )
         .await?;
+        // Re-read AFTER the refill: the swap must spend the post-refill
+        // balance — deciding from the stale pre-refill read refuses a wallet
+        // the refill just funded (the 2026-11-27 CI failure).
+        balance = podseq_sui::settlement::sui_balance(rpc_url, wallet_address)
+            .await
+            .context("re-reading the walrus wallet SUI balance after the refill")?;
     }
-    // Re-read AFTER the refill: the swap must spend the post-refill balance.
-    // The pre-refill read is stale whenever rounds ran — a fresh CI wallet
-    // holds nothing, so deciding the swap from it refuses a wallet the
-    // refill just funded (the 2026-11-27 CI failure).
-    let balance = podseq_sui::settlement::sui_balance(rpc_url, wallet_address)
-        .await
-        .context("re-reading the walrus wallet SUI balance after the refill")?;
     let key = wallet_key_for(
         keystore_path,
         &wallet_address.parse().context("parsing wallet address")?,
@@ -589,6 +670,62 @@ pub async fn fund_wallet(
     let wal = wal_balance(rpc_url, wallet_address).await?;
     println!("{}", wal_balance_line(wal, targets.wal_target_frost));
     Ok(())
+}
+
+/// Moves the wallet's deficit toward the targets from the operator key: one
+/// transfer PTB, capped so the operator keeps its own run course. A missing,
+/// unparseable, or drained operator (or a failed transfer) only logs — the
+/// faucet fallback covers the deficit the way runs always have.
+async fn fund_from_operator(
+    rpc_url: &str,
+    operator_key: Option<&str>,
+    wallet_address: &str,
+    wallet_balance_mist: u64,
+    targets: &FundingTargets,
+) {
+    let Some(key_str) = operator_key else {
+        return;
+    };
+    let Ok(operator) = podseq_sui::parse_signer_key(key_str) else {
+        eprintln!("e2e: operator key unparseable; walrus funding goes through the faucet");
+        return;
+    };
+    let operator_address = operator.public_key().derive_address().to_string();
+    let operator_balance = match podseq_sui::settlement::sui_balance(rpc_url, &operator_address)
+        .await
+        .context("checking the operator SUI balance")
+    {
+        Ok(balance) => balance,
+        Err(e) => {
+            eprintln!(
+                "e2e: operator balance unreadable ({e:#}); walrus funding goes through the faucet"
+            );
+            return;
+        }
+    };
+    let deficit = total_target_mist(targets).saturating_sub(wallet_balance_mist);
+    let amount = operator_transfer_amount(operator_balance, deficit, operator_run_budget_mist());
+    if amount == 0 {
+        println!(
+            "e2e: operator at {operator_balance} MIST carries no walrus surplus; faucet covers the deficit"
+        );
+        return;
+    }
+    let recipient = match wallet_address.parse::<Address>() {
+        Ok(address) => address,
+        Err(e) => {
+            eprintln!("e2e: walrus wallet address unparseable ({e}); faucet covers the deficit");
+            return;
+        }
+    };
+    match transfer_sui_from_operator(rpc_url, &operator, recipient, amount).await {
+        Ok(()) => println!(
+            "e2e: operator transferred {amount} MIST to the walrus wallet (operator now under its own course + reserve)"
+        ),
+        Err(e) => {
+            eprintln!("e2e: operator transfer failed ({e:#}); walrus funding goes through the faucet");
+        }
+    }
 }
 
 /// The WAL balance of `owner` in FROST (1 WAL = 1e9 FROST), 0 when the wallet
@@ -887,6 +1024,89 @@ mod tests {
         assert_eq!(targets.materialized_coins, 2);
         assert_eq!(targets.materialized_coin_mist, 3_000_000_000);
         assert_eq!(targets.sui_floor_mist, 1_000_000_000);
+    }
+
+    /// The operator transfer never pushes the funded key below its own run
+    /// course, and never exceeds the wallet's deficit: the faucet fallback
+    /// covers whatever the transfer leaves.
+    #[test]
+    fn operator_transfer_amount_caps_at_reserve_and_deficit() {
+        const RESERVE: u64 = 6_000_000_000;
+        // Full deficit affordable: min(10, 16 - 6).
+        assert_eq!(
+            operator_transfer_amount(16_000_000_000, 10_000_000_000, RESERVE),
+            10_000_000_000
+        );
+        // Operator surplus below the deficit: min(10, 8 - 6).
+        assert_eq!(
+            operator_transfer_amount(8_000_000_000, 10_000_000_000, RESERVE),
+            2_000_000_000
+        );
+        // Operator at its own course: nothing moves, the faucet covers it.
+        assert_eq!(
+            operator_transfer_amount(6_000_000_000, 10_000_000_000, RESERVE),
+            0
+        );
+        // Drained operator: nothing moves.
+        assert_eq!(
+            operator_transfer_amount(1_000_000_000, 10_000_000_000, RESERVE),
+            0
+        );
+        // Deficit smaller than the surplus: only the deficit moves.
+        assert_eq!(
+            operator_transfer_amount(16_000_000_000, 3_000_000_000, RESERVE),
+            3_000_000_000
+        );
+    }
+
+    #[test]
+    fn transfer_ptb_splits_gas_and_moves_the_coin_to_the_recipient() {
+        let sender = Address::new([0x11; 32]);
+        let recipient = Address::new([0x12; 32]);
+
+        let mut builder = TransactionBuilder::new();
+        builder.set_sender(sender);
+        // Offline build: pin the gas input so `try_build` never touches the
+        // network (same posture as the swap-shape test).
+        builder.add_gas_objects(vec![sui_transaction_builder::ObjectInput::owned(
+            Address::new([0x13; 32]),
+            1,
+            sui_sdk_types::Digest::new([0x14; 32]),
+        )]);
+        builder.set_gas_budget(50_000_000);
+        builder.set_gas_price(1_000);
+        append_sui_transfer(&mut builder, recipient, 4_000_000_000);
+
+        let tx = builder.try_build().expect("offline build");
+        assert_eq!(tx.sender, sender);
+
+        let sui_sdk_types::ProgrammableTransaction { commands, .. } = match &tx.kind {
+            sui_sdk_types::TransactionKind::ProgrammableTransaction(p) => p,
+            other => panic!("expected a programmable transaction, got {other:?}"),
+        };
+        assert_eq!(commands.len(), 2, "SplitCoins + TransferObjects");
+
+        let sui_sdk_types::SplitCoins { coin, amounts } = match &commands[0] {
+            sui_sdk_types::Command::SplitCoins(c) => c,
+            other => panic!("expected SplitCoins first, got {other:?}"),
+        };
+        assert_eq!(*coin, sui_sdk_types::Argument::Gas);
+        assert_eq!(amounts, &[sui_sdk_types::Argument::Input(0)]);
+
+        let transfer = match &commands[1] {
+            sui_sdk_types::Command::TransferObjects(t) => t,
+            other => panic!("expected TransferObjects second, got {other:?}"),
+        };
+        assert_eq!(
+            transfer.objects,
+            &[sui_sdk_types::Argument::NestedResult(0, 0)],
+            "the transfer moves the split coin"
+        );
+        assert_eq!(
+            transfer.address,
+            sui_sdk_types::Argument::Input(1),
+            "the recipient is the pure address input"
+        );
     }
 
     #[test]
@@ -1444,7 +1664,7 @@ mod live {
         let workdir = tempfile::tempdir().expect("tempdir");
         let (keystore, address) = prepare_wallet(workdir.path()).expect("wallet generated");
         let rpc = "https://fullnode.testnet.sui.io:443";
-        fund_wallet(&address, &keystore, rpc, TESTNET_FAUCET, None)
+        fund_wallet(&address, &keystore, rpc, TESTNET_FAUCET, None, None)
             .await
             .expect("funding the fresh wallet");
         let targets = FundingTargets::defaults();

@@ -998,13 +998,15 @@ async fn confirm_refilled_balance(sender: &str, budget: u64, started_at: u64) ->
     Ok(refilled)
 }
 
-/// Checks the funded Sui key carries the whole run budget from
-/// `podseq_e2e::run_budget` (the measured deploy publish + settle course +
-/// drill legs, with margin). Each test run deploys fresh because the
-/// workdir is ephemeral, so the key drains across runs and must be refilled
-/// from the testnet faucet — the 2026-12-10 scheduled run started at
-/// 0.287 SUI under the old 0.1 SUI threshold and starved the deploy, which
-/// retried an impossible 1.254 SUI budget every 15 s until it timed out.
+/// Checks the funded Sui key carries the combined run budget from
+/// `podseq_e2e::run_budget` (the operator's measured deploy + settle + drill
+/// course, plus the walrus wallet's funding target, which the run pulls from
+/// this key by transfer instead of grinding the faucet mid-run). Each test
+/// run deploys fresh because the workdir is ephemeral, so the key drains
+/// across runs and must be refilled from the testnet faucet — the 2026-12-10
+/// scheduled run started at 0.287 SUI under the old 0.1 SUI threshold and
+/// starved the deploy, which retried an impossible 1.254 SUI budget every
+/// 15 s until it timed out.
 async fn preflight_sui_balance() -> Result<()> {
     let key_str = sui_signer_key_str()?.context("no funded Sui key available")?;
     let key =
@@ -1017,7 +1019,7 @@ async fn preflight_sui_balance() -> Result<()> {
             .context("checking SUI balance")
     })
     .await?;
-    let budget = run_budget::operator_run_budget_mist();
+    let budget = run_budget::combined_run_budget_mist();
     if balance < budget {
         // The faucet PoW grind must outrun the checkpoint freshness window
         // (~60-90 s), so the refill runs through the release-profile helper

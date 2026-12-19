@@ -1,6 +1,9 @@
 //! Operator-key run budget: what one full-stack e2e run costs the funded
 //! Sui key, sized against measured costs so the preflight refills to a
-//! balance that carries the WHOLE course instead of starving mid-deploy.
+//! balance that carries the WHOLE course — the operator's own deploy +
+//! settle + drill spend AND the walrus wallet's funding target, which the
+//! run pulls from this key by transfer instead of grinding the faucet
+//! mid-run (see `walrus::fund_wallet`).
 //!
 //! The old 0.1 SUI threshold dated from when the auto-deploy publish cost
 //! ~0.03 SUI. The deploy ceremony now entombs both caps plus the UpgradeCap
@@ -14,7 +17,7 @@
 //! rounds step in 1 SUI increments — a fractional target strands a
 //! fractional deficit no round can close).
 
-use crate::walrus::REFILL_SLACK_ROUNDS;
+use crate::walrus::{total_target_mist, FundingTargets, REFILL_SLACK_ROUNDS};
 
 /// One SUI in MIST; also the faucet payout per PoW round.
 const ONE_SUI_MIST: u64 = 1_000_000_000;
@@ -52,13 +55,32 @@ pub fn operator_run_budget_mist() -> u64 {
     margined.div_ceil(ONE_SUI_MIST) * ONE_SUI_MIST
 }
 
-/// Faucet rounds the refill needs to reach the run budget: the whole-SUI
-/// ceiling of the deficit, plus [`REFILL_SLACK_ROUNDS`] spare rounds (a
-/// failed round consumes its slot without aborting — drain windows). Zero
-/// when the balance already covers the budget.
+/// The walrus wallet's whole funding target (`FundingTargets::defaults()`):
+/// the gas floor plus the WAL conversion plus the materialized top-up coins.
 #[must_use]
-pub fn operator_refill_rounds(balance_mist: u64) -> u32 {
-    let deficit = operator_run_budget_mist().saturating_sub(balance_mist);
+pub fn walrus_funding_target_mist() -> u64 {
+    total_target_mist(&FundingTargets::defaults())
+}
+
+/// The balance the funded key carries before a run may start: its own course
+/// budget plus the walrus wallet's funding target. The run pulls the walrus
+/// funding from this key by transfer (one PTB) instead of grinding the
+/// faucet mid-run — the 2026-12-18 scheduled run died in the walrus-funding
+/// phase when a faucet drain window left a fresh wallet 7 of 10 SUI short
+/// after 12 rounds. The key is a repo secret, so its unspent balance carries
+/// across runs and the preflight tops up only the previous run's real spend.
+#[must_use]
+pub fn combined_run_budget_mist() -> u64 {
+    operator_run_budget_mist() + walrus_funding_target_mist()
+}
+
+/// Faucet rounds the preflight refill needs to reach the combined run
+/// budget: the whole-SUI ceiling of the deficit, plus [`REFILL_SLACK_ROUNDS`]
+/// spare rounds (a failed round consumes its slot without aborting — drain
+/// windows). Zero when the balance already covers the budget.
+#[must_use]
+pub fn preflight_refill_rounds(balance_mist: u64) -> u32 {
+    let deficit = combined_run_budget_mist().saturating_sub(balance_mist);
     if deficit == 0 {
         0
     } else {
@@ -67,7 +89,7 @@ pub fn operator_refill_rounds(balance_mist: u64) -> u32 {
 }
 
 /// The exact `faucet-refill` helper invocation that tops the operator key
-/// up to the run budget, for the preflight to spawn.
+/// up to the combined run budget, for the preflight to spawn.
 #[must_use]
 pub fn refill_helper_args(rpc_url: &str, recipient: &str, balance_mist: u64) -> Vec<String> {
     [
@@ -76,9 +98,9 @@ pub fn refill_helper_args(rpc_url: &str, recipient: &str, balance_mist: u64) -> 
         "--recipient".to_string(),
         recipient.to_string(),
         "--min-mist".to_string(),
-        operator_run_budget_mist().to_string(),
+        combined_run_budget_mist().to_string(),
         "--max-rounds".to_string(),
-        operator_refill_rounds(balance_mist).to_string(),
+        preflight_refill_rounds(balance_mist).to_string(),
     ]
     .to_vec()
 }
@@ -115,18 +137,33 @@ mod tests {
 
     #[test]
     fn rounds_zero_when_funded() {
-        assert_eq!(operator_refill_rounds(operator_run_budget_mist()), 0);
-        assert_eq!(operator_refill_rounds(u64::MAX / 2), 0);
+        assert_eq!(preflight_refill_rounds(combined_run_budget_mist()), 0);
+        assert_eq!(preflight_refill_rounds(u64::MAX / 2), 0);
     }
 
     #[test]
     fn rounds_are_deficit_ceiling_plus_slack() {
-        // Drained: 6 SUI deficit -> 6 rounds + 2 slack.
-        assert_eq!(operator_refill_rounds(0), 8);
-        // 2.5 SUI on a 6 SUI budget: 3.5 SUI deficit -> 4 + 2.
-        assert_eq!(operator_refill_rounds(2_500_000_000), 6);
+        // Drained: 16 SUI deficit (operator course + walrus targets)
+        // -> 16 rounds + 2 slack.
+        assert_eq!(preflight_refill_rounds(0), 18);
+        // 2.5 SUI on a 16 SUI budget: 13.5 SUI deficit -> 14 + 2.
+        assert_eq!(preflight_refill_rounds(2_500_000_000), 16);
         // One round short: 1 + 2.
-        assert_eq!(operator_refill_rounds(5_900_000_000), 3);
+        assert_eq!(preflight_refill_rounds(15_900_000_000), 3);
+    }
+
+    #[test]
+    fn combined_budget_pins_operator_course_plus_walrus_targets() {
+        // Deliberate pin: a cost change must edit the derivation inputs and
+        // this expectation together. The combined budget is what the key
+        // carries before a run: its own course plus the walrus wallet's
+        // funding target, which the run pulls from this key by transfer.
+        assert_eq!(walrus_funding_target_mist(), 10_000_000_000);
+        assert_eq!(combined_run_budget_mist(), 16_000_000_000);
+        assert_eq!(
+            combined_run_budget_mist(),
+            operator_run_budget_mist() + walrus_funding_target_mist()
+        );
     }
 
     #[test]
@@ -140,16 +177,16 @@ mod tests {
                 "--recipient",
                 "0xabc",
                 "--min-mist",
-                "6000000000",
+                "16000000000",
                 "--max-rounds",
-                "6",
+                "16",
             ]
         );
     }
 
     #[test]
     fn helper_args_skip_refill_when_funded() {
-        let args = refill_helper_args("http://rpc:443", "0xabc", operator_run_budget_mist());
+        let args = refill_helper_args("http://rpc:443", "0xabc", combined_run_budget_mist());
         assert_eq!(
             args,
             vec![
@@ -158,7 +195,7 @@ mod tests {
                 "--recipient",
                 "0xabc",
                 "--min-mist",
-                "6000000000",
+                "16000000000",
                 "--max-rounds",
                 "0",
             ]
