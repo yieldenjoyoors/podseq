@@ -27,26 +27,21 @@ written note in this file.
       the bumped tree — the wave carries its own acceptance evidence.
 - [ ] 5 consecutive green scheduled e2e-full runs (funding, compose-up, DA leg,
       forced-inclusion drill, carrier drill, settle — the whole pipeline).
-      Count: 0 (reset). The 2026-12-14 scheduled run (#502 on `49bf592`) was
-      the first; #506 (2026-12-16 01:45 UTC) and #507 (2026-12-16 16:30 UTC)
-      followed green job-for-job on `41b640b`, including the full-stack e2e
-      leg both times; the 2026-12-17 12:07 UTC run (50049057067 on `642c7e4`)
-      made it four. The 2026-12-18 11:47 UTC run (50288921108, same commit
-      `642c7e4`) went red in the walrus-funding phase — a testnet faucet
-      drain window let a fresh daemon wallet collect only 7 of its 10 SUI
-      target through 12 refill rounds (1680 s), and the phase bailed. Same
-      commit was green the day before, so this is infrastructure, not a code
-      regression; triaged from the evidence artifact. (The 2026-12-15
-      scheduled instance never fired — GitHub schedule drift; the 12-16 runs
-      bracket it.) The streak restarts at the next green run.
-- [ ] Walrus funding leaves the run's critical path: the funded key (a repo
+      Count: 1. The 2026-12-18 run (50288921108) went red in the
+      walrus-funding phase (faucet drain window, triaged below) and reset
+      the streak; the 2026-12-19 11:15 UTC run (50480612337 on `5906f5a`,
+      46 min) came back green job-for-job — full-stack e2e included — and
+      is the streak's first run. The 2026-12-15 scheduled instance never
+      fired (GitHub schedule drift); the 12-16 runs bracketed it.
+- [x] Walrus funding leaves the run's critical path: the funded key (a repo
       secret, so its balance carries across runs) tops up in the preflight to
       the combined budget (operator course + walrus targets, 16 SUI) and
       `fund_wallet` moves the fresh daemon wallet's deficit in one transfer
       PTB, with the faucet kept as fallback — a faucet drain window can no
-      longer starve the funding phase mid-run. Queued 2026-12-19 on
-      `ops/walrus-funding-operator-transfer`; unticked until its first green
-      scheduled run.
+      longer starve the funding phase mid-run. Landed as `5906f5a` (PR #103,
+      merged 2026-12-19); its first green scheduled run is 50480612337
+      (2026-12-19, `5906f5a`) — the funding phase passed without a faucet
+      round.
 - [x] Record loadgen baseline numbers (throughput, latency percentiles) in
       docs; re-run after each sequencer change that could move them.
       Baseline recorded in `e2e/README.md` (Loadgen baseline section) from the
@@ -63,26 +58,30 @@ written note in this file.
 - [ ] 14-day continuous testnet soak: sequencer + full node running
       uninterrupted; daily rotation drill; weekly halt/recovery drill; every
       incident post-mortemed in the session report. (Green scheduled-run
-      streak: 4 of 5 as of 2026-12-18 — the 12-15 scheduled instance never
-      fired; schedule drift is under watch.)
+      streak: 1 of 5 as of 2026-12-20 — reset by the 12-18 red, restarted by
+      the 12-19 green; schedule drift is under watch. The daily rotation
+      drill's automation is queued on `ops/rotation-e2e-drill`: a full-stack
+      drill driving the watcher's claim → adopt → retire ladder live and
+      requiring settlement to continue under the swapped key.)
 - [x] Runbook v1 in docs: deploy, monitor, rotate keys, halt, recover —
       written against the actual binaries and config surface, not plans.
       (`runbook.md`: daily health check, alert response matrix for all 13
       alerts, halt/recovery/rotation/upgrade/refill procedures; a
       validated-vs-assumed section marks what is drilled vs designed.)
-- [ ] Alerting wired: existing metrics (`podseq_settlement_abort_total`,
+- [x] Alerting wired: existing metrics (`podseq_settlement_abort_total`,
       tracker-gate verdicts, DA publish lag, settle cursor age) mapped to
       concrete alert rules with owners. (Started 2026-12-16: a committed
       ruleset, `docker/prometheus-rules.yml`, with its scrape config and a
       `monitoring` compose profile, landed on main as `41b640b`, promtool-
-      checked in CI; owner labels assigned per signal class. Left unticked
-      until a soak run exercises the rules against a live stack. The
-      live-stack exercise itself is now automated: the full-stack e2e brings
-      the monitoring profile up mid-run, requires every rule to load and
-      evaluate clean and the halt drill's two alert windows
-      (`PodseqTargetDown`, `PodseqForceInclusionHalt`) to reach `pending` in
-      Prometheus — queued on `ops/monitoring-e2e-leg`, unticked until its
-      first green scheduled run.)
+      checked in CI; owner labels assigned per signal class. The
+      live-stack exercise is automated: the full-stack e2e brings the
+      monitoring profile up mid-run, requires every rule to load and
+      evaluate clean, and requires the halt drill's two alert windows
+      (`PodseqTargetDown`, `PodseqForceInclusionHalt`) to reach `pending`
+      in Prometheus. Landed as `8c5734b` (2026-12-18); its first green
+      scheduled run is 50480612337 (2026-12-19), where the leg asserted
+      both alerts against the live stack. The January soak re-exercises
+      the rules under continuous operation.)
 - [x] Upgrade ceremony rehearsal end-to-end on testnet: authorize → upgrade →
       commit → activate via the chain-published package pointer, sequencer and
       relayer following live. **Executed live 2026-12-17** — the rehearsal
