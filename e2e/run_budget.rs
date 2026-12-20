@@ -27,6 +27,14 @@ const ONE_SUI_MIST: u64 = 1_000_000_000;
 /// (2026-12-10 scheduled CI run, `podseq::settlement` deploy retries).
 pub const DEPLOY_BUDGET_MIST: u64 = 1_254_862_400;
 
+/// The staged rotation key's funding, moved by transfer at drill start. The
+/// staged key pays its own claim and retire PTBs plus every post-adopt
+/// settle (the settlement signer adopts it for the rest of the run): at the
+/// measured per-settle cost a 2 SUI balance carries hours of settling. A
+/// fixed transfer, so unlike the course budgets this term needs no margin —
+/// it rides the combined budget exactly.
+pub const STAGED_KEY_FUNDING_MIST: u64 = 2_000_000_000;
+
 /// Per-settle cost (settle + state-root anchor), live bench 2026-11-19.
 pub const SETTLE_BUDGET_MIST: u64 = 4_549_545;
 
@@ -63,15 +71,16 @@ pub fn walrus_funding_target_mist() -> u64 {
 }
 
 /// The balance the funded key carries before a run may start: its own course
-/// budget plus the walrus wallet's funding target. The run pulls the walrus
-/// funding from this key by transfer (one PTB) instead of grinding the
-/// faucet mid-run — the 2026-12-18 scheduled run died in the walrus-funding
-/// phase when a faucet drain window left a fresh wallet 7 of 10 SUI short
-/// after 12 rounds. The key is a repo secret, so its unspent balance carries
-/// across runs and the preflight tops up only the previous run's real spend.
+/// budget plus the walrus wallet's funding target plus the staged rotation
+/// key's funding. The run pulls the walrus funding and the staged-key funding
+/// from this key by transfer (one PTB each) instead of grinding the faucet
+/// mid-run — the 2026-12-18 scheduled run died in the walrus-funding phase
+/// when a faucet drain window left a fresh wallet 7 of 10 SUI short after 12
+/// rounds. The key is a repo secret, so its unspent balance carries across
+/// runs and the preflight tops up only the previous run's real spend.
 #[must_use]
 pub fn combined_run_budget_mist() -> u64 {
-    operator_run_budget_mist() + walrus_funding_target_mist()
+    operator_run_budget_mist() + walrus_funding_target_mist() + STAGED_KEY_FUNDING_MIST
 }
 
 /// Faucet rounds the preflight refill needs to reach the combined run
@@ -143,13 +152,23 @@ mod tests {
 
     #[test]
     fn rounds_are_deficit_ceiling_plus_slack() {
-        // Drained: 16 SUI deficit (operator course + walrus targets)
-        // -> 16 rounds + 2 slack.
-        assert_eq!(preflight_refill_rounds(0), 18);
-        // 2.5 SUI on a 16 SUI budget: 13.5 SUI deficit -> 14 + 2.
-        assert_eq!(preflight_refill_rounds(2_500_000_000), 16);
+        // Drained: 18 SUI deficit (operator course + walrus targets + the
+        // staged rotation key's funding) -> 18 rounds + 2 slack.
+        assert_eq!(preflight_refill_rounds(0), 20);
+        // 2.5 SUI on an 18 SUI budget: 15.5 SUI deficit -> 16 + 2.
+        assert_eq!(preflight_refill_rounds(2_500_000_000), 18);
         // One round short: 1 + 2.
-        assert_eq!(preflight_refill_rounds(15_900_000_000), 3);
+        assert_eq!(preflight_refill_rounds(17_900_000_000), 3);
+    }
+
+    #[test]
+    fn staged_key_funding_is_pinned_and_exact() {
+        // Deliberate pin: the staged key needs its own gas for the claim and
+        // retire PTBs plus the post-adopt settle tail; 2 SUI covers it with
+        // wide margin at the measured per-settle cost. Unlike the course
+        // budgets this term is a fixed transfer, so it rides the combined
+        // budget un-margined.
+        assert_eq!(STAGED_KEY_FUNDING_MIST, 2_000_000_000);
     }
 
     #[test]
@@ -157,12 +176,13 @@ mod tests {
         // Deliberate pin: a cost change must edit the derivation inputs and
         // this expectation together. The combined budget is what the key
         // carries before a run: its own course plus the walrus wallet's
-        // funding target, which the run pulls from this key by transfer.
+        // funding target, which the run pulls from this key by transfer, plus
+        // the staged rotation key's funding (also moved by transfer).
         assert_eq!(walrus_funding_target_mist(), 10_000_000_000);
-        assert_eq!(combined_run_budget_mist(), 16_000_000_000);
+        assert_eq!(combined_run_budget_mist(), 18_000_000_000);
         assert_eq!(
             combined_run_budget_mist(),
-            operator_run_budget_mist() + walrus_funding_target_mist()
+            operator_run_budget_mist() + walrus_funding_target_mist() + STAGED_KEY_FUNDING_MIST
         );
     }
 
@@ -177,9 +197,9 @@ mod tests {
                 "--recipient",
                 "0xabc",
                 "--min-mist",
-                "16000000000",
+                "18000000000",
                 "--max-rounds",
-                "16",
+                "18",
             ]
         );
     }
@@ -195,7 +215,7 @@ mod tests {
                 "--recipient",
                 "0xabc",
                 "--min-mist",
-                "16000000000",
+                "18000000000",
                 "--max-rounds",
                 "0",
             ]

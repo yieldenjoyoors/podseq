@@ -157,8 +157,10 @@ jobs:
     name: e2e (full stack)
     runs-on: ubuntu-latest
     # 30m cut a passing bring-up short once the self-hosted Walrus daemon
-    # funding phase (faucet PoW rounds + get-wal exchange) joined the course.
-    timeout-minutes: 60
+    # funding phase (faucet PoW rounds + get-wal exchange) joined the course;
+    # 60m left no room for the rotation drill's minimum timelock (10 min) on
+    # top of the halt drill's recovery waits.
+    timeout-minutes: 75
     continue-on-error: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
     steps:
       - uses: actions/checkout@v7

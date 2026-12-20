@@ -38,6 +38,8 @@ use podseq_e2e::{
     sui_signer_key as sui_signer_key_str, write_evidence, FullStack, BRIDGE_FACTORY,
     BRIDGE_TOKEN_PREDEPLOY, CARRIER_PREDEPLOY, GENESIS_ADDRESS, GENESIS_PKEY, SETTLE_FIRST_WAIT,
 };
+use podseq_sui::inbox::SuiInboxTransport;
+use podseq_sui::rotation::{self, OpsCaps, Role, RotationTargets, RotationWatcher};
 use podseq_sui::{
     settlement::{commitment_at, latest_height, table_uid},
     Client as SuiClient, Config as SuiConfig,
@@ -283,6 +285,17 @@ async fn full_stack_produces_settles_and_serves_blobs() -> Result<()> {
         .context("carrier drill failed")?;
     println!("e2e: un-includable submission carried end to end");
 
+    // ---- Rotation: stage the drill's first request while the run continues ----
+    // The request is cancelled again in the same step; its purpose is the
+    // ceremony's observable prefix (pending on both objects at the on-chain
+    // minimum timelock, then undone by the authority), not an early claim —
+    // a claim swaps the block-signing key, and the halt drill's full-node leg
+    // pins that key statically.
+    run_rotation_drill_stage(&stack, &sui_key, &package_id, &vault_id)
+        .await
+        .context("rotation drill staging failed")?;
+    println!("e2e: rotation staged, cancelled, and re-verifiable on chain");
+
     // ---- Bounded load phase: the first performance regression gate ----
     // 1-wei transfers at 25 tps for 20 s stress the sequencing path without
     // meaningful gas spend. Every submission must land within the receipt
@@ -405,6 +418,19 @@ async fn full_stack_produces_settles_and_serves_blobs() -> Result<()> {
         ),
     );
 
+    // ---- Rotation drill finish: the hot-swap, end to end ----
+    // Re-requests the rotation (restarting the minimum timelock), then waits
+    // for the sequencer's watcher to claim, adopt, and retire on chain, and
+    // requires settlement to continue under the swapped key. Runs after every
+    // full-node-leg assertion: the full node verifies block signatures
+    // against a statically configured pubkey, so post-adopt blocks stall its
+    // sync until that verification follows the chain (the known gap this
+    // drill documents in cap-rotation.md).
+    run_rotation_drill_finish(&stack, &sui_key, &package_id, &vault_id)
+        .await
+        .context("rotation drill failed")?;
+    println!("e2e: rotation claimed, adopted, retired; settlement continued on the staged key");
+
     Ok(())
 }
 
@@ -515,6 +541,284 @@ async fn run_carrier_drill(
     wait_for_carried_log(http, rpc_url, &garbage, Duration::from_secs(120)).await?;
     println!("e2e: Carried log recorded the exact bytes on L2");
 
+    Ok(())
+}
+
+// ---- Rotation drill (K4) ----
+
+/// Everything the drill needs to name the ceremony: the watcher over both
+/// rotation states, the staged key's address, the object ids, and both
+/// `OpsCap`s from the config the deploy wrote back.
+#[allow(clippy::type_complexity)]
+async fn rotation_drill_parts(
+    stack: &FullStack,
+    sui_key: &Ed25519PrivateKey,
+    package_id: &str,
+    vault_id: &str,
+) -> Result<(
+    RotationWatcher<SuiInboxTransport>,
+    sui_sdk_types::Address,
+    RotationTargets,
+    OpsCaps,
+)> {
+    let registry_id = wait_for_config_id(stack, "sui", "registry_id").await?;
+    let settler_cap = wait_for_config_id(stack, "sui", "ops_cap_id").await?;
+    let bridge_cap = wait_for_config_id(stack, "bridge", "ops_cap_id")
+        .await
+        .context("bridge.ops_cap_id missing from the deploy writeback")?;
+    let staged_raw = std::fs::read_to_string(stack.staged_key_path())
+        .context("reading the staged rotation key")?;
+    let staged_key = podseq_sui::parse_signer_key(staged_raw.trim())
+        .map_err(|e| anyhow!("parsing the staged rotation key: {e}"))?;
+    let staged_addr = staged_key.public_key().derive_address();
+
+    let targets = RotationTargets {
+        package: package_id.parse().context("parsing the package id")?,
+        registry: registry_id.parse().context("parsing the registry id")?,
+        vault: vault_id.parse().context("parsing the vault id")?,
+    };
+    let ops = OpsCaps {
+        settler_cap: settler_cap
+            .parse()
+            .context("parsing the settler ops cap id")?,
+        bridge_cap: bridge_cap
+            .parse()
+            .context("parsing the bridge ops cap id")?,
+    };
+    let active = sui_key.public_key().derive_address();
+    let watcher = RotationWatcher::new(
+        SuiInboxTransport::new(SUI_RPC),
+        targets.package,
+        targets.registry,
+        targets.vault,
+        active,
+        Some(staged_addr),
+    );
+    Ok((watcher, staged_addr, targets, ops))
+}
+
+/// Reads both rotation states and folds them through the watcher's role
+/// table. Retried like every read: gRPC hiccups must not fail the drill.
+async fn rotation_roles(
+    watcher: &RotationWatcher<SuiInboxTransport>,
+) -> Result<(Role, Role, podseq_sui::rotation::RotationStatus)> {
+    let status =
+        sui_query_retrying(|| async { watcher.status().await.map_err(anyhow::Error::from) })
+            .await
+            .context("reading the rotation states")?;
+    let (settler, vault) = watcher.roles(&status);
+    Ok((settler, vault, status))
+}
+
+/// The drill's staging half, run early in the test while the rest of the
+/// course proceeds: funds the staged key, then exercises the ceremony's
+/// steering prefix — the `OpsCap` holder requests the rotation at the
+/// on-chain minimum timelock (visible as pending on BOTH objects), and the
+/// authority cancels it. Nothing swaps here: the claim would change the
+/// block-signing key mid-run, and the halt drill's full-node leg pins that
+/// key statically (documented gap; see `run_rotation_drill_finish`).
+async fn run_rotation_drill_stage(
+    stack: &FullStack,
+    sui_key: &Ed25519PrivateKey,
+    package_id: &str,
+    vault_id: &str,
+) -> Result<()> {
+    let (watcher, staged_addr, targets, ops) =
+        rotation_drill_parts(stack, sui_key, package_id, vault_id).await?;
+
+    let (settler, vault, _) = rotation_roles(&watcher).await?;
+    anyhow::ensure!(
+        matches!(
+            (settler.clone(), vault.clone()),
+            (Role::Active, Role::Active)
+        ),
+        "chain not in the pre-rotation state before staging: settler {settler:?} vault {vault:?}"
+    );
+
+    podseq_e2e::walrus::transfer_sui_from_operator(
+        SUI_RPC,
+        sui_key,
+        staged_addr,
+        run_budget::STAGED_KEY_FUNDING_MIST,
+    )
+    .await
+    .context("funding the staged rotation key")?;
+    println!("e2e: staged rotation key {staged_addr} funded");
+
+    rotation::submit_request(
+        SUI_RPC,
+        sui_key,
+        &targets,
+        &ops,
+        staged_addr,
+        rotation::MIN_DELAY_MS,
+    )
+    .await
+    .context("staging the rotation request")?;
+
+    let (settler, vault, status) = rotation_roles(&watcher).await?;
+    let pending_ok = |state: &podseq_sui::rotation::RotationState| {
+        state
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.to == staged_addr && p.eligible_at_ms > status.now_ms)
+    };
+    anyhow::ensure!(
+        matches!(
+            (settler.clone(), vault.clone()),
+            (Role::WaitingClaim { .. }, Role::WaitingClaim { .. })
+        ) && pending_ok(&status.settlement)
+            && pending_ok(&status.vault),
+        "request #1 not pending for the staged key on both objects: settler {settler:?} \
+         vault {vault:?}"
+    );
+    println!(
+        "e2e: rotation pending on both objects (eligible in {} ms)",
+        status
+            .settlement
+            .pending
+            .as_ref()
+            .map(|p| p.eligible_at_ms.saturating_sub(status.now_ms))
+            .unwrap_or(0)
+    );
+
+    rotation::submit_cancel(SUI_RPC, sui_key, &targets)
+        .await
+        .context("cancelling the staged rotation request")?;
+    let (settler, vault, status) = rotation_roles(&watcher).await?;
+    anyhow::ensure!(
+        matches!((settler, vault), (Role::Active, Role::Active))
+            && status.settlement.pending.is_none()
+            && status.vault.pending.is_none(),
+        "cancel left a pending request behind"
+    );
+
+    Ok(())
+}
+
+/// The drill's second half, run after every full-node-leg assertion has
+/// passed: re-requests the rotation (a re-request replaces any pending one
+/// and restarts the timelock), then polls until the sequencer's watcher has
+/// claimed, adopted, and retired on chain, and requires heights settled
+/// AFTER the swap to land under the new authority.
+///
+/// The claim swaps the block-signing key. The full-node leg verifies block
+/// signatures against a statically configured pubkey, so its sync stalls at
+/// the adopt until verification follows the chain — a documented gap this
+/// drill intentionally schedules last (cap-rotation.md, residual risks).
+async fn run_rotation_drill_finish(
+    stack: &FullStack,
+    sui_key: &Ed25519PrivateKey,
+    package_id: &str,
+    vault_id: &str,
+) -> Result<()> {
+    let registry_id = wait_for_config_id(stack, "sui", "registry_id").await?;
+    let (watcher, staged_addr, targets, ops) =
+        rotation_drill_parts(stack, sui_key, package_id, vault_id).await?;
+    let mut journal = String::new();
+
+    rotation::submit_request(
+        SUI_RPC,
+        sui_key,
+        &targets,
+        &ops,
+        staged_addr,
+        rotation::MIN_DELAY_MS,
+    )
+    .await
+    .context("re-staging the rotation request")?;
+    journal.push_str("rotation re-requested (timelock restarted at the on-chain minimum)\n");
+    println!("e2e: rotation re-requested; waiting out the timelock for the watcher");
+
+    // The watcher polls every 30 s and executes one step per poll
+    // (claim PTB → signer swap → retire PTB one quiet interval later), so
+    // the full ladder needs the timelock plus a few polls. The sequencer
+    // must stay up throughout: a claim on a dead sequencer only lands after
+    // a restart, which is itself the crash-role-resume behavior the watcher
+    // documents — but this drill requires the live path.
+    let deadline = Instant::now() + Duration::from_secs(1080);
+    let mut adopt_seen = false;
+    let swapped = loop {
+        if stack.podseq_exited() {
+            stack.dump_logs();
+            bail!("podseq container exited during the rotation drill; see logs above");
+        }
+        let (settler, vault, status) = rotation_roles(&watcher).await?;
+        let ladder_done = matches!(
+            (settler.clone(), vault.clone()),
+            (Role::StagedIsAuthority, Role::StagedIsAuthority)
+        ) && status.settlement.prev.is_none()
+            && status.vault.prev.is_none();
+        if matches!(
+            (settler.clone(), vault.clone()),
+            (Role::Adopt { .. }, Role::Adopt { .. })
+        ) && !adopt_seen
+        {
+            adopt_seen = true;
+            journal.push_str("claim observed: authority flipped, grace window live\n");
+            println!("e2e: rotation claim observed on chain");
+        }
+        if ladder_done {
+            journal.push_str("retire observed: previous authority removed on both objects\n");
+            break status;
+        }
+        if Instant::now() >= deadline {
+            stack.dump_logs();
+            bail!(
+                "rotation ladder never completed: settler {settler:?} vault {vault:?} \
+                 (adopt seen: {adopt_seen})"
+            );
+        }
+        tokio::time::sleep(Duration::from_secs(15)).await;
+    };
+    anyhow::ensure!(
+        swapped.settlement.authority == staged_addr && swapped.vault.authority == staged_addr,
+        "rotation states agree on neither staged key after the ladder"
+    );
+
+    // Settlement continuity: heights settled after the swap must reach the
+    // chain — the contract accepted the new authority's settle calls, so the
+    // swapped signer carried production through the transition.
+    let before = latest_height(SUI_RPC, &registry_id)
+        .await
+        .context("reading the settled height after the swap")?;
+    let table = table_uid(SUI_RPC, &registry_id)
+        .await
+        .context("reading the commitments table")?;
+    let target = before + 5;
+    let continuity_deadline = Instant::now() + Duration::from_secs(240);
+    loop {
+        match sui_query_retrying(|| async {
+            commitment_at(SUI_RPC, &table, target)
+                .await
+                .map_err(anyhow::Error::from)
+        })
+        .await
+        {
+            Ok(Some(_)) => break,
+            Ok(None) => {}
+            Err(e) => eprintln!("e2e: commitment_at RPC error (retrying): {e}"),
+        }
+        if stack.podseq_exited() {
+            stack.dump_logs();
+            bail!("podseq container exited before post-adopt settles landed; see logs above");
+        }
+        if Instant::now() >= continuity_deadline {
+            stack.dump_logs();
+            bail!("no settle past height {target} after the key swap; settlement did not continue");
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+    journal.push_str(&format!(
+        "settlement continued under the staged key: height {target} settled on chain\n"
+    ));
+    println!("e2e: post-swap settle landed at height {target}");
+
+    let _ = write_evidence(
+        &resolve_log_dir(stack.project_name()),
+        "rotation-drill-journal.txt",
+        &journal,
+    );
     Ok(())
 }
 

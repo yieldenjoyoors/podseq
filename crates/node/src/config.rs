@@ -344,6 +344,12 @@ pub struct BridgeConfig {
     /// Shared `Vault` object ID. Auto-created on first start if unset.
     #[serde(default)]
     pub vault_id: Option<String>,
+    /// The Vault's `OpsCap` object ID (steering custody, minted to the
+    /// deployer by `initialize`). Persisted at auto-deploy so steering
+    /// ceremonies can name it without owned-object discovery. Unset on
+    /// deployments configured before the field existed.
+    #[serde(default)]
+    pub ops_cap_id: Option<String>,
     /// Path to the relayer EVM private key (raw 32-byte secp256k1 hex). Its
     /// address must be the factory's `relayer` (set via
     /// `BridgeFactory.initialize`) and be funded for gas.
@@ -376,6 +382,7 @@ impl Default for BridgeConfig {
             enabled: false,
             cap_id: None,
             vault_id: None,
+            ops_cap_id: None,
             l2_relayer_key_path: default_relayer_key_path(),
             l2_carrier_key_path: None,
             poll_interval_ms: default_bridge_poll_ms(),
@@ -656,6 +663,21 @@ key_path = "sequencer.key"
             Config::parse_str("[reth]\njwt_path = \"jwt.hex\"\n\n[sui]\nops_cap_id = \"0xcap\"\n")
                 .unwrap();
         assert_eq!(config.sui.ops_cap_id.as_deref(), Some("0xcap"));
+    }
+
+    #[test]
+    fn bridge_ops_cap_id_parses_and_defaults_to_none() {
+        // The Vault's steering cap is persisted at auto-deploy so steering
+        // ceremonies (and the rotation drill) can name both OpsCaps without
+        // owned-object discovery.
+        let config = Config::parse_str("[reth]\njwt_path = \"jwt.hex\"\n").unwrap();
+        assert_eq!(config.bridge.ops_cap_id, None);
+
+        let config = Config::parse_str(
+            "[reth]\njwt_path = \"jwt.hex\"\n\n[bridge]\nops_cap_id = \"0xcap\"\n",
+        )
+        .unwrap();
+        assert_eq!(config.bridge.ops_cap_id.as_deref(), Some("0xcap"));
     }
 
     #[test]

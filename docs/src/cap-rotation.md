@@ -502,6 +502,21 @@ Consumers follow the pointer instead of editing config:
 
 ## Residual risks and follow-ups
 
+- **Full-node block-signature verification does not follow a rotation.**
+  `signer.sequencer_pubkey` is static config; a full node verifies every
+  block's signature against it. A rotation swaps the block-signing key (the
+  watcher's adopt), so from the first post-adopt block the full node rejects
+  signatures and its sync stalls until its config is re-pointed. Sui-side
+  verification is unaffected (settlement, deadline, and state-root checks
+  read chain state, not the block-signing key). Design direction: carry the
+  signer's address in the block header, or verify against the address the
+  Registry's `RotationState` authorizes (chain data the full node already
+  reads, prev-in-grace included) and fall back to config only for
+  pre-rotation deployments; the wire change rides the DA-wire fuzz corpus.
+  The full-stack rotation drill (2026-12-20) schedules its assertions after
+  the full-node leg for exactly this reason. Revisit trigger: the first
+  production rotation with a running full node — the reconfig must be in
+  the runbook procedure before then.
 - **Pre-claim compromise of the current key** can cancel a pending rotation but
   can no longer steer one: requesting requires the object's `OpsCap` (see ops
   custody above), which the sequencer key does not hold. The remaining power —

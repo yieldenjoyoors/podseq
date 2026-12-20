@@ -12,6 +12,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
+use sui_crypto::ed25519::Ed25519PrivateKey;
 
 pub mod faucet;
 pub mod loadgen;
@@ -372,6 +373,10 @@ pub struct FullStack {
     walrus_port: u16,
     /// Path to the generated bridge relayer EVM key (32-byte secp256k1 hex).
     relayer_key_path: PathBuf,
+    /// Path to the staged rotation key (suiprivkey) the watcher claims at the
+    /// drill's re-requested timelock. Same path the sequencer's
+    /// `sui.rotation_key_path` names.
+    staged_key_path: PathBuf,
     /// Measured startup phases, written to the evidence dir on dump and on
     /// success, so a slow or timed-out CI run names where its time went.
     evidence: std::cell::RefCell<Vec<PhaseRecord>>,
@@ -440,6 +445,17 @@ impl FullStack {
         let relayer_key_path = secrets_dir.join("relayer.key");
         std::fs::write(&relayer_key_path, hex::encode(relayer_signer.to_bytes().0))?;
 
+        // Staged rotation key: a fresh ed25519 scalar the watcher claims at
+        // the drill's re-requested timelock. Written in suiprivkey form —
+        // `podseq_core::parse_signer_key` reads the same formats a real
+        // deployment's `sui.rotation_key_path` holds.
+        let staged_key = Ed25519PrivateKey::generate(rand::rngs::OsRng);
+        let staged_key_path = secrets_dir.join("staged.key");
+        std::fs::write(
+            &staged_key_path,
+            staged_key.to_suiprivkey().expect("static key encoding"),
+        )?;
+
         // Write a config for this run and bind-mount it into the podseq
         // container. Same flow as a real deployment: `podseq start --config
         // podseq.toml` against a TOML file. The Walrus leg points at the
@@ -456,6 +472,9 @@ jwt_path = "/jwt/jwt.hex"
 
 [sui]
 rpc_url = "https://fullnode.testnet.sui.io:443"
+# The rotation watcher claims this key at the drill's re-requested timelock
+# and swaps the running signers to it (see run_rotation_drill).
+rotation_key_path = "/secrets/staged.key"
 
 [signer]
 key_path = "/secrets/sui.key"
@@ -679,6 +698,7 @@ volumes:
             },
             walrus_port,
             relayer_key_path,
+            staged_key_path,
             evidence: std::cell::RefCell::new(phases),
         };
 
@@ -727,6 +747,12 @@ volumes:
     /// Path to the generated bridge relayer EVM key (32-byte secp256k1 hex).
     pub fn relayer_key_path(&self) -> &Path {
         &self.relayer_key_path
+    }
+
+    /// Path to the staged rotation key (suiprivkey), mounted into the
+    /// sequencer and named by its `sui.rotation_key_path`.
+    pub fn staged_key_path(&self) -> &Path {
+        &self.staged_key_path
     }
 
     /// Reads a `section.key` string from the config file podseq keeps updating.

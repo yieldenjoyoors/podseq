@@ -87,11 +87,30 @@ entry point an operator uses to legitimately change halt windows.
 ### Rotating the settlement key
 
 Key rotation is OpsCap-gated on-chain (steering is separate from settling —
-an attacker with the settle key cannot rotate, and vice versa). The flow,
-per [Cap Rotation](./cap-rotation.md): stage the successor on-chain with the
-ops cap, activate, then restart the sequencer with the new key in
-`[signer] key_path`. Verify after restart: startup banner shows the new
-public key (base64), settlement resumes, `deadline_status` returns to 1.
+an attacker with the settle key cannot rotate, and vice versa). Two shapes:
+
+- **Hot (watcher):** the sequencer holds a staged key at
+  `sui.rotation_key_path`. The ops-cap holder stages the successor on chain
+  (`rotation::submit_request`, both objects in one PTB, minimum timelock 10
+  minutes); the node's rotation watcher polls the chain state, claims at
+  eligibility, swaps the running signers in place, and retires the previous
+  authority one poll later. No restart, no missed block. The staged key must
+  be funded for gas before eligibility (it signs every later settle).
+- **Cold (restart):** stage the successor on chain with the ops cap, then
+  restart the sequencer with the new key in `[signer] key_path`. The
+  watcher's chain-derived roles make a restart mid-window safe — it resumes
+  in the correct role.
+
+Verify after the claim: `RotationClaimed` events on both objects, settlement
+continues (`latest_height` advances), `deadline_status` stays 1.
+
+**Full nodes need their `signer.sequencer_pubkey` re-pointed after a
+rotation.** Block signatures verify against that static config value, so a
+full node stalls on the first post-adopt block until its config names the new
+key. Closing this properly — verification following the chain's rotation
+state instead of config — is a tracked gap (see Cap Rotation, residual
+risks); until then, update every full node's config as part of the rotation
+procedure.
 
 ### Upgrading the Move package
 

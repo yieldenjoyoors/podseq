@@ -671,6 +671,40 @@ pub async fn submit_request(
     .await
 }
 
+/// Cancels a pending rotation on both objects in one PTB, signed by the
+/// rotation authority — cancelling is the authority's power (steering the
+/// request remains the `OpsCap` holder's), so a mis-typed or no-longer-wanted
+/// request is undone by the key it would depose. Aborts on-chain with
+/// `E_NO_PENDING` if no request is pending; callers treat that as done.
+///
+/// # Errors
+///
+/// Rpc, Build, or Execution errors from the submit path.
+///
+/// # Panics
+///
+/// Only if the hard-coded module/function names stop being valid Sui
+/// identifiers, which is a compile-time property.
+pub async fn submit_cancel(
+    rpc_url: &str,
+    key: &Ed25519PrivateKey,
+    targets: &RotationTargets,
+) -> Result<(), SettlementError> {
+    submit_rotation_tx(rpc_url, key, "rotation cancel", |builder| {
+        let registry = builder.object(ObjectInput::new(targets.registry));
+        builder.move_call(
+            module_function(targets.package, "settlement", "cancel_rotation").expect("static name"),
+            vec![registry],
+        );
+        let vault = builder.object(ObjectInput::new(targets.vault));
+        builder.move_call(
+            module_function(targets.package, "bridge", "cancel_rotation").expect("static name"),
+            vec![vault],
+        );
+    })
+    .await
+}
+
 /// Entombs the `SettlerCap` into the Registry and mints the Registry's
 /// `OpsCap` to the signer: the migration ceremony for a deployment upgraded
 /// from a pre-rotation package (fresh deploys entomb in

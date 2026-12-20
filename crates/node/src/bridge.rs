@@ -1396,6 +1396,7 @@ async fn setup_relayer(
 
             config.bridge.cap_id = Some(deployed.cap_id.clone());
             config.bridge.vault_id = Some(deployed.vault_id.clone());
+            config.bridge.ops_cap_id = Some(deployed.ops_cap_id.clone());
             config.save(config_path)?;
             info!(config = %config_path.display(), "config updated with bridge object IDs");
             (deployed.cap_id, deployed.vault_id)
