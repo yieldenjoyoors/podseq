@@ -70,17 +70,30 @@ pub fn walrus_funding_target_mist() -> u64 {
     total_target_mist(&FundingTargets::defaults())
 }
 
+/// The sponsor-gas reserve the operator's ADDRESS balance must keep past the
+/// computed course. Accumulator-form PTBs reserve their gas against the
+/// balance ledger (owned Coin objects excluded — the faucet credits the
+/// ledger, so mid-run there are no discrete coins to spend), and the SDK's
+/// implicit budget is a ~4.7 SUI phantom: the 2026-12-21 staging leg
+/// reserved 6.67 SUI for a 2 SUI transfer against a 6.66 SUI balance. This
+/// term keeps every late-run reservation whole-SUI-covered.
+const SPONSOR_RESERVE_MIST: u64 = 6_000_000_000;
+
 /// The balance the funded key carries before a run may start: its own course
 /// budget plus the walrus wallet's funding target plus the staged rotation
-/// key's funding. The run pulls the walrus funding and the staged-key funding
-/// from this key by transfer (one PTB each) instead of grinding the faucet
-/// mid-run — the 2026-12-18 scheduled run died in the walrus-funding phase
-/// when a faucet drain window left a fresh wallet 7 of 10 SUI short after 12
-/// rounds. The key is a repo secret, so its unspent balance carries across
-/// runs and the preflight tops up only the previous run's real spend.
+/// key's funding plus the sponsor-gas reserve. The run pulls the walrus
+/// funding and the staged-key funding from this key by transfer (one PTB
+/// each) instead of grinding the faucet mid-run — the 2026-12-18 scheduled
+/// run died in the walrus-funding phase when a faucet drain window left a
+/// fresh wallet 7 of 10 SUI short after 12 rounds. The key is a repo secret,
+/// so its unspent balance carries across runs and the preflight tops up only
+/// the previous run's real spend.
 #[must_use]
 pub fn combined_run_budget_mist() -> u64 {
-    operator_run_budget_mist() + walrus_funding_target_mist() + STAGED_KEY_FUNDING_MIST
+    operator_run_budget_mist()
+        + walrus_funding_target_mist()
+        + STAGED_KEY_FUNDING_MIST
+        + SPONSOR_RESERVE_MIST
 }
 
 /// Faucet rounds the preflight refill needs to reach the combined run
@@ -152,13 +165,14 @@ mod tests {
 
     #[test]
     fn rounds_are_deficit_ceiling_plus_slack() {
-        // Drained: 18 SUI deficit (operator course + walrus targets + the
-        // staged rotation key's funding) -> 18 rounds + 2 slack.
-        assert_eq!(preflight_refill_rounds(0), 20);
-        // 2.5 SUI on an 18 SUI budget: 15.5 SUI deficit -> 16 + 2.
-        assert_eq!(preflight_refill_rounds(2_500_000_000), 18);
+        // Drained: 24 SUI deficit (operator course + walrus targets + the
+        // staged rotation key's funding + the sponsor-gas reserve) -> 24
+        // rounds + 2 slack.
+        assert_eq!(preflight_refill_rounds(0), 26);
+        // 2.5 SUI on a 24 SUI budget: 21.5 SUI deficit -> 22 + 2.
+        assert_eq!(preflight_refill_rounds(2_500_000_000), 24);
         // One round short: 1 + 2.
-        assert_eq!(preflight_refill_rounds(17_900_000_000), 3);
+        assert_eq!(preflight_refill_rounds(23_900_000_000), 3);
     }
 
     #[test]
@@ -177,12 +191,17 @@ mod tests {
         // this expectation together. The combined budget is what the key
         // carries before a run: its own course plus the walrus wallet's
         // funding target, which the run pulls from this key by transfer, plus
-        // the staged rotation key's funding (also moved by transfer).
+        // the staged rotation key's funding (also moved by transfer), plus
+        // the sponsor-gas reserve that keeps accumulator reservations covered
+        // mid-run.
         assert_eq!(walrus_funding_target_mist(), 10_000_000_000);
-        assert_eq!(combined_run_budget_mist(), 18_000_000_000);
+        assert_eq!(combined_run_budget_mist(), 24_000_000_000);
         assert_eq!(
             combined_run_budget_mist(),
-            operator_run_budget_mist() + walrus_funding_target_mist() + STAGED_KEY_FUNDING_MIST
+            operator_run_budget_mist()
+                + walrus_funding_target_mist()
+                + STAGED_KEY_FUNDING_MIST
+                + 6_000_000_000
         );
     }
 
@@ -197,9 +216,9 @@ mod tests {
                 "--recipient",
                 "0xabc",
                 "--min-mist",
-                "18000000000",
+                "24000000000",
                 "--max-rounds",
-                "18",
+                "24",
             ]
         );
     }
@@ -215,7 +234,7 @@ mod tests {
                 "--recipient",
                 "0xabc",
                 "--min-mist",
-                "18000000000",
+                "24000000000",
                 "--max-rounds",
                 "0",
             ]

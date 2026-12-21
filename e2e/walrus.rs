@@ -574,16 +574,13 @@ pub async fn transfer_sui_from_operator(
     recipient: Address,
     amount_mist: u64,
 ) -> Result<()> {
-    use futures::StreamExt;
-    use std::str::FromStr;
-    use sui_rpc::field::{FieldMask, FieldMaskUtil};
-    use sui_rpc::proto::sui::rpc::v2::ListOwnedObjectsRequest;
-    use sui_transaction_builder::ObjectInput;
-
-    /// Gas headroom on top of the transferred amount when picking coins.
-    const GAS_HEADROOM_MIST: u64 = 500_000_000;
-    /// Normal per-PTB gas budget; the accumulator form the SDK's simulate
-    /// build falls back to when gas is left implicit does not apply here.
+    /// Explicit per-PTB gas budget. Left unset, the SDK's accumulator-form
+    /// build reserves a ~4.67 SUI phantom gas budget against the sender's
+    /// ADDRESS balance (owned Coin objects excluded — the faucet credits the
+    /// balance ledger, so mid-run there are no discrete coins to pin), which
+    /// fails whole-SUI-tight: the 2026-12-21 staging leg reserved 6.67 SUI
+    /// for a 2 SUI transfer and found 6.66 SUI. The pin keeps this
+    /// transfer's reservation at amount + 0.1 SUI.
     const TX_GAS_BUDGET_MIST: u64 = 100_000_000;
     const TX_GAS_PRICE: u64 = 1_000;
 
@@ -592,69 +589,8 @@ pub async fn transfer_sui_from_operator(
         .map_err(|e| anyhow::anyhow!("rpc client: {e}"))
         .context("building the rpc client")?;
 
-    // Pin explicit coin gas. Left implicit, the SDK's simulate build emits
-    // the accumulator form whose gas draws against the sender's ADDRESS
-    // balance (owned Coin objects excluded), and the reservation fails once
-    // the balance rides low mid-run — the 2026-12-21 staging leg needed a
-    // 6.67 SUI reservation and found 6.66 SUI. The error's own guidance
-    // applies: spend the owned Coin objects directly as transaction inputs.
-    let mut request = ListOwnedObjectsRequest::default();
-    request.owner = Some(sender.to_string());
-    request.read_mask = Some(FieldMask::from_paths([
-        "object_id",
-        "version",
-        "digest",
-        "object_type",
-        "balance",
-    ]));
-    let mut stream = Box::pin(rpc.list_owned_objects(request));
-    let mut coins: Vec<(Address, u64, sui_sdk_types::Digest, u64)> = Vec::new();
-    while let Some(item) = stream.next().await {
-        let object = item.map_err(|e| anyhow::anyhow!("listing owned coins: {e}"))?;
-        let is_sui = object
-            .object_type
-            .as_deref()
-            .is_some_and(|t| t.ends_with("::sui::SUI"));
-        if !is_sui {
-            continue;
-        }
-        let id: Address = object
-            .object_id
-            .as_deref()
-            .and_then(|s| s.parse().ok())
-            .context("owned coin without an id")?;
-        let version = object.version.context("owned coin without a version")?;
-        let digest: sui_sdk_types::Digest = object
-            .digest
-            .as_deref()
-            .and_then(|d| sui_sdk_types::Digest::from_str(d).ok())
-            .context("owned coin without a digest")?;
-        let balance = object.balance.unwrap_or(0);
-        if balance > 0 {
-            coins.push((id, version, digest, balance));
-        }
-    }
-    coins.sort_by_key(|(_, _, _, balance)| std::cmp::Reverse(*balance));
-    let needed = amount_mist
-        .saturating_add(GAS_HEADROOM_MIST)
-        .saturating_add(TX_GAS_BUDGET_MIST);
-    let mut selected: Vec<ObjectInput> = Vec::new();
-    let mut covered = 0u64;
-    for (id, version, digest, balance) in &coins {
-        selected.push(ObjectInput::owned(*id, *version, *digest));
-        covered = covered.saturating_add(*balance);
-        if covered >= needed || selected.len() == 8 {
-            break;
-        }
-    }
-    anyhow::ensure!(
-        covered >= needed,
-        "owned SUI coins cover {covered} MIST, the transfer needs {needed}"
-    );
-
     let mut builder = TransactionBuilder::new();
     builder.set_sender(sender);
-    builder.add_gas_objects(selected);
     builder.set_gas_budget(TX_GAS_BUDGET_MIST);
     builder.set_gas_price(TX_GAS_PRICE);
     append_sui_transfer(&mut builder, recipient, amount_mist);
