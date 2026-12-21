@@ -62,11 +62,12 @@ written note in this file.
       incident post-mortemed in the session report. (Green scheduled-run
       streak: 2 of 5 as of 2026-12-21 — reset by the 12-18 red, restarted by
       the 12-19 green; schedule drift is under watch. The daily rotation
-      drill's automation is queued on `ops/rotation-e2e-drill`: a full-stack
-      drill driving the watcher's claim → adopt → retire ladder live and
-      requiring settlement to continue under the swapped key; its first run
-      exposed the fieldless dynamic-field key derivation bug, fixed in
-      `45b2fa4`.)
+      drill landed in `816dd79` and is green in CI: a full-stack drill
+      driving the watcher's claim → adopt → retire ladder live and
+      requiring settlement to continue under the swapped key. Its first
+      runs exposed and drove three live fixes — the fieldless dynamic-field
+      key derivation (`45b2fa4`), the one-byte Field BCS name (`f3f4578`),
+      and the sponsor-gas reservation coverage (`816dd79`).)
 - [x] Runbook v1 in docs: deploy, monitor, rotate keys, halt, recover —
       written against the actual binaries and config surface, not plans.
       (`runbook.md`: daily health check, alert response matrix for all 13
