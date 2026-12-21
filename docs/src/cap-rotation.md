@@ -508,12 +508,18 @@ Consumers follow the pointer instead of editing config:
   watcher's adopt), so from the first post-adopt block the full node rejects
   signatures and its sync stalls until its config is re-pointed. Sui-side
   verification is unaffected (settlement, deadline, and state-root checks
-  read chain state, not the block-signing key). Design direction: carry the
-  signer's address in the block header, or verify against the address the
-  Registry's `RotationState` authorizes (chain data the full node already
-  reads, prev-in-grace included) and fall back to config only for
-  pre-rotation deployments; the wire change rides the DA-wire fuzz corpus.
-  The full-stack rotation drill (2026-12-20) schedules its assertions after
+  read chain state, not the block-signing key). Design direction: the block
+  header carries the signer's ed25519 public key; the full node verifies the
+  signature against that key and then anchors it by checking that the key's
+  Sui address (`blake2b256(0x00 || pubkey)`) is in the set the Registry's
+  `RotationState` authorizes — the current authority, plus the previous
+  authority inside its grace window (`rotation::accepted_block_signers`, the
+  chain data the full node already reads). Config stays the fallback for
+  blocks without a carried key (pre-wire-change blocks). Verifying from the
+  chain state ALONE is not possible: the Sui address is a one-way hash of
+  the public key, so an address in the rotation state cannot be turned back
+  into a verifying key. The wire change rides the DA-wire fuzz corpus. The
+  full-stack rotation drill (2026-12-20) schedules its assertions after
   the full-node leg for exactly this reason. Revisit trigger: the first
   production rotation with a running full node — the reconfig must be in
   the runbook procedure before then.

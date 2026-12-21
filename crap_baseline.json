@@ -6462,6 +6462,28 @@
     },
     {
       "file": "./crates/sui/src/rotation.rs",
+      "function": "BlockSignerFeed::new",
+      "line": 514,
+      "cyclomatic": 1.0,
+      "coverage": 85.71428571428571,
+      "crap": 1.0029154518950438,
+      "uncovered": [
+        {
+          "start": 517,
+          "end": 517
+        }
+      ]
+    },
+    {
+      "file": "./crates/sui/src/rotation.rs",
+      "function": "BlockSignerFeed::read",
+      "line": 529,
+      "cyclomatic": 5.0,
+      "coverage": 100.0,
+      "crap": 5.0
+    },
+    {
+      "file": "./crates/sui/src/rotation.rs",
       "function": "RotationWatcher::entombment_needed",
       "line": 487,
       "cyclomatic": 4.0,
@@ -6505,6 +6527,14 @@
       "cyclomatic": 7.0,
       "coverage": 100.0,
       "crap": 7.0
+    },
+    {
+      "file": "./crates/sui/src/rotation.rs",
+      "function": "accepted_block_signers",
+      "line": 549,
+      "cyclomatic": 4.0,
+      "coverage": 100.0,
+      "crap": 4.0
     },
     {
       "file": "./crates/sui/src/rotation.rs",
@@ -6556,6 +6586,14 @@
     },
     {
       "file": "./crates/sui/src/rotation.rs",
+      "function": "block_signer_is_authorized",
+      "line": 567,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/sui/src/rotation.rs",
       "function": "derive_role",
       "line": 133,
       "cyclomatic": 10.0,
@@ -6571,7 +6609,7 @@
     {
       "file": "./crates/sui/src/rotation.rs",
       "function": "module_function",
-      "line": 515,
+      "line": 587,
       "cyclomatic": 3.0,
       "coverage": 100.0,
       "crap": 3.0
@@ -6661,105 +6699,105 @@
     {
       "file": "./crates/sui/src/rotation.rs",
       "function": "submit_cancel",
-      "line": 690,
+      "line": 762,
       "cyclomatic": 1.0,
       "coverage": 0.0,
       "crap": 2.0,
       "uncovered": [
         {
-          "start": 690,
-          "end": 708
+          "start": 762,
+          "end": 780
         }
       ]
     },
     {
       "file": "./crates/sui/src/rotation.rs",
       "function": "submit_claim",
-      "line": 559,
+      "line": 631,
       "cyclomatic": 1.0,
       "coverage": 0.0,
       "crap": 2.0,
       "uncovered": [
         {
-          "start": 559,
-          "end": 579
+          "start": 631,
+          "end": 651
         }
       ]
     },
     {
       "file": "./crates/sui/src/rotation.rs",
       "function": "submit_entomb_bridge",
-      "line": 759,
+      "line": 831,
       "cyclomatic": 1.0,
       "coverage": 0.0,
       "crap": 2.0,
       "uncovered": [
         {
-          "start": 759,
-          "end": 775
+          "start": 831,
+          "end": 847
         }
       ]
     },
     {
       "file": "./crates/sui/src/rotation.rs",
       "function": "submit_entomb_settler",
-      "line": 729,
+      "line": 801,
       "cyclomatic": 1.0,
       "coverage": 0.0,
       "crap": 2.0,
       "uncovered": [
         {
-          "start": 729,
-          "end": 745
+          "start": 801,
+          "end": 817
         }
       ]
     },
     {
       "file": "./crates/sui/src/rotation.rs",
       "function": "submit_request",
-      "line": 642,
+      "line": 714,
       "cyclomatic": 2.0,
       "coverage": 0.0,
       "crap": 6.0,
       "uncovered": [
         {
-          "start": 642,
-          "end": 674
+          "start": 714,
+          "end": 746
         }
       ]
     },
     {
       "file": "./crates/sui/src/rotation.rs",
       "function": "submit_retire_previous",
-      "line": 583,
+      "line": 655,
       "cyclomatic": 1.0,
       "coverage": 0.0,
       "crap": 2.0,
       "uncovered": [
         {
-          "start": 583,
-          "end": 601
+          "start": 655,
+          "end": 673
         }
       ]
     },
     {
       "file": "./crates/sui/src/rotation.rs",
       "function": "submit_rotation_tx",
-      "line": 528,
+      "line": 600,
       "cyclomatic": 5.0,
       "coverage": 0.0,
       "crap": 30.0,
       "uncovered": [
         {
-          "start": 528,
-          "end": 554
+          "start": 600,
+          "end": 626
         }
       ]
     },
     {
       "file": "./crates/sui/src/rotation.rs",
       "function": "validate_request_delay",
-      "line": 616,
+      "line": 688,
       "cyclomatic": 2.0,
       "coverage": 100.0,
       "crap": 2.0

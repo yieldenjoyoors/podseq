@@ -500,6 +500,78 @@ impl<T: InboxTransport> RotationWatcher<T> {
     }
 }
 
+/// Reads the registry's rotation state and reports the block-signer set a
+/// full node verifies against (K3: verification derives from chain state,
+/// not from static config, so a key rotation does not stall full-node sync).
+pub struct BlockSignerFeed<T: InboxTransport> {
+    transport: T,
+    package: Address,
+    registry: Address,
+}
+
+impl<T: InboxTransport> BlockSignerFeed<T> {
+    /// Creates a feed over the registry's rotation state under `package`.
+    pub fn new(transport: T, package: Address, registry: Address) -> Self {
+        Self {
+            transport,
+            package,
+            registry,
+        }
+    }
+
+    /// One read: registry rotation state + clock. An error means "keep the
+    /// previous keyset" — the caller decides, and a degraded read must never
+    /// narrow block-signer verification mid-sync.
+    ///
+    /// # Errors
+    ///
+    /// Transport errors and BCS parse failures from either read.
+    pub async fn read(&self) -> Result<Vec<Address>, crate::inbox::InboxError> {
+        let bytes = self
+            .transport
+            .object_contents(&rotation_state_field_id(self.registry, self.package))
+            .await?;
+        let state = parse_rotation_state(&bytes)
+            .map_err(|e| crate::inbox::InboxError::Parse(e.to_string()))?;
+        let now_ms = parse_clock(&self.transport.object_contents(&SUI_CLOCK_ID).await?)?;
+        Ok(accepted_block_signers(&state, now_ms))
+    }
+}
+
+/// The block-signer addresses a full node must accept at `now_ms`:
+/// the authority the registry's rotation state authorizes, plus the previous
+/// authority while its grace window runs (blocks built around the swap may
+/// carry either signature). The Sui address is
+/// `blake2b256(0x00 || pubkey)` — one-way — so these addresses cannot yield
+/// verifying keys; a header carries the signer's public key and
+/// [`block_signer_is_authorized`] anchors it to this set.
+#[must_use]
+pub fn accepted_block_signers(state: &RotationState, now_ms: u64) -> Vec<Address> {
+    let mut signers = vec![state.authority];
+    if let Some(prev) = &state.prev {
+        if now_ms <= prev.until_ms && prev.addr != state.authority {
+            signers.push(prev.addr);
+        }
+    }
+    signers
+}
+
+/// Whether a header-carried block-signer public key is authorized by the
+/// registry's rotation state at `now_ms`: its ed25519 address must be the
+/// current authority, or the previous authority inside its grace window.
+///
+/// The Sui address is `blake2b256(0x00 || pubkey)` — one-way — so the chain
+/// state alone cannot yield a verifying key; the header must carry the key
+/// and this check anchors it to the chain-authorized set.
+#[must_use]
+pub fn block_signer_is_authorized(
+    signer_address: Address,
+    state: &RotationState,
+    now_ms: u64,
+) -> bool {
+    accepted_block_signers(state, now_ms).contains(&signer_address)
+}
+
 /// Objects one rotation PTB touches.
 #[derive(Debug, Clone)]
 pub struct RotationTargets {
@@ -1249,7 +1321,80 @@ mod tests {
         assert!(!guard.retire_ready());
     }
 
-    // ---------- watcher over the transport ----------
+    // ---------- chain-derived block-signer verification (K3) ----------
+
+    #[test]
+    fn accepted_block_signers_is_the_authority_plus_prev_in_grace() {
+        let s = state(BOB, Some((ALICE, 5_000)), None);
+        assert_eq!(accepted_block_signers(&s, 4_999), vec![BOB, ALICE]);
+        // The grace edge is inclusive: prev authorized through until_ms.
+        assert_eq!(accepted_block_signers(&s, 5_000), vec![BOB, ALICE]);
+    }
+
+    #[test]
+    fn accepted_block_signers_drops_an_expired_prev() {
+        let s = state(BOB, Some((ALICE, 5_000)), None);
+        assert_eq!(accepted_block_signers(&s, 5_001), vec![BOB]);
+    }
+
+    #[test]
+    fn accepted_block_signers_without_prev_is_the_authority_alone() {
+        let s = state(BOB, None, None);
+        assert_eq!(accepted_block_signers(&s, 1), vec![BOB]);
+    }
+
+    #[test]
+    fn accepted_block_signers_dedupes_a_prev_equal_to_the_authority() {
+        let s = state(BOB, Some((BOB, 5_000)), None);
+        assert_eq!(accepted_block_signers(&s, 4_999), vec![BOB]);
+    }
+
+    #[tokio::test]
+    async fn block_signer_feed_reads_the_registry_authority_set() {
+        let s = state(BOB, Some((ALICE, 1_000_000)), None);
+        let (transport, package, registry, _vault) = mock_chain(&s, &s, 900_000);
+        let feed = BlockSignerFeed::new(transport, package, registry);
+        assert_eq!(feed.read().await.unwrap(), vec![BOB, ALICE]);
+    }
+
+    #[tokio::test]
+    async fn block_signer_feed_reports_read_failures() {
+        let s = state(BOB, None, None);
+        let (transport, package, registry, _vault) = mock_chain(&s, &s, 1);
+        let mut transport = transport;
+        transport.rpc_error_for = Some(rotation_state_field_id(registry, package));
+        let feed = BlockSignerFeed::new(transport, package, registry);
+        assert!(feed.read().await.is_err());
+    }
+
+    #[test]
+    fn header_signer_is_authorized_when_its_address_is_the_authority_or_prev_in_grace() {
+        let s = state(BOB, Some((ALICE, 5_000)), None);
+        // The current authority's key is accepted through the grace window.
+        assert!(block_signer_is_authorized(BOB, &s, 4_999));
+        // The previous authority's key is accepted while in grace…
+        assert!(block_signer_is_authorized(ALICE, &s, 5_000));
+        // …and not after it.
+        assert!(!block_signer_is_authorized(ALICE, &s, 5_001));
+        // An unrelated key never verifies.
+        assert!(!block_signer_is_authorized(Address::new([0x2a; 32]), &s, 1));
+    }
+
+    #[test]
+    fn header_signer_address_is_derived_the_way_the_chain_derives_it() {
+        // The check consumes ADDRESSES, so it must agree with how Sui
+        // derives them from a public key: blake2b256(0x00 || pubkey).
+        let key = staged_key();
+        let derived = key.public_key().derive_address();
+        // One-way hash: the address round-trips through the key's own
+        // derivation, and the flag-prefixed blake2b256 recomputation agrees.
+        let mut hasher = sui_sdk_types::hash::Hasher::new();
+        hasher.update([0x00]);
+        hasher.update(key.public_key().inner());
+        assert_eq!(derived, Address::new(hasher.finalize().into_inner()));
+        let s = state(derived, None, None);
+        assert!(block_signer_is_authorized(derived, &s, 1));
+    }
 
     /// In-memory transport serving objects by id, mirroring the real
     /// `get_object` shape.
