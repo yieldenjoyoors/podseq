@@ -1261,6 +1261,7 @@ mod admission_poll_tests {
                     .collect();
                 let field = Field {
                     id: Address::new([0; 32]),
+                    name: [0x00],
                     value: Book {
                         version: snapshot.version,
                         peers,
@@ -1294,6 +1295,7 @@ mod admission_poll_tests {
     #[derive(serde::Serialize)]
     struct Field {
         id: Address,
+        name: [u8; 1],
         value: Book,
     }
 
@@ -1397,6 +1399,7 @@ mod admission_poll_tests {
     fn parse_peer_book_still_roundtrips_against_the_mirror() {
         let bytes = bcs::to_bytes(&Field {
             id: Address::new([0; 32]),
+            name: [0x00],
             value: Book {
                 version: 9,
                 peers: vec![Entry {

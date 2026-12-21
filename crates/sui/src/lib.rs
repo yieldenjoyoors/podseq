@@ -25,7 +25,9 @@ use podseq_core::{BlobId, Block, DataAvailability, Settlement};
 /// `rotation::OpsMintedKey`, `settlement::UpgradeKey`; pinned by the rotation
 /// tests). Deriving a dynamic-field id for such a key with an empty slice
 /// yields a different object id, and every read of it fails with
-/// "object not found".
+/// "object not found". The same byte sits between `id` and `value` in the
+/// serialized `Field` object contents, so every BCS mirror of those contents
+/// carries a one-byte `name` field.
 pub const UNIT_STRUCT_KEY_BCS: &[u8] = &[0x00];
 
 use serde::Deserialize;

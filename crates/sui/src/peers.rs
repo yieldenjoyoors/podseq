@@ -78,12 +78,14 @@ pub fn parse_peer_book(field_bcs: &[u8]) -> Result<PeerBookSnapshot, SettlementE
         peers: Vec<EntryBcs>,
     }
 
-    // `name` (the zero-sized PeerKey) sits between `id` and `value` on the
-    // wire but contributes no bytes, so a two-field mirror reads it fine.
+    // `name` (the fieldless PeerKey) sits between `id` and `value` on the
+    // wire as the chain's one-byte `dummy_field` value — it is not
+    // zero-sized on the wire (see [`crate::UNIT_STRUCT_KEY_BCS`]).
     #[derive(serde::Deserialize)]
     #[allow(dead_code)]
     struct FieldBcs {
         id: Address,
+        name: [u8; 1],
         value: BookBcs,
     }
 
@@ -269,6 +271,7 @@ mod tests {
         #[derive(serde::Serialize)]
         pub struct Field {
             pub id: Address,
+            pub name: [u8; 1],
             pub value: Book,
         }
     }
@@ -286,6 +289,7 @@ mod tests {
     fn field_bytes(version: u64, peers: Vec<([u8; 32], &str)>) -> Vec<u8> {
         let field = Field {
             id: Address::new([0; 32]),
+            name: [0x00],
             value: Book {
                 version,
                 peers: peers

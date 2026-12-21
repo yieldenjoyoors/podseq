@@ -377,6 +377,9 @@ pub fn parse_window_override(field_bcs: &[u8]) -> Result<u64, InboxError> {
     #[allow(dead_code)]
     struct FieldBcs {
         id: Address,
+        /// The fieldless key's one-byte `dummy_field` wire byte (see
+        /// [`crate::UNIT_STRUCT_KEY_BCS`]).
+        name: [u8; 1],
         value: u64,
     }
     let field: FieldBcs = bcs::from_bytes(field_bcs)
@@ -395,6 +398,9 @@ pub fn parse_pending_window(field_bcs: &[u8]) -> Result<PendingWindow, InboxErro
     #[allow(dead_code)]
     struct FieldBcs {
         id: Address,
+        /// The fieldless key's one-byte `dummy_field` wire byte (see
+        /// [`crate::UNIT_STRUCT_KEY_BCS`]).
+        name: [u8; 1],
         value: PendingWindow,
     }
     let field: FieldBcs = bcs::from_bytes(field_bcs)
@@ -821,12 +827,13 @@ mod tests {
 
     // ---------- window state (adjustable inclusion window) ----------
 
-    /// Mirrors `sui::dynamic_field::Field<inbox::WindowKey, u64>`: the unit
-    /// key contributes no bytes, so the field is id + value.
+    /// Mirrors `sui::dynamic_field::Field<inbox::WindowKey, u64>`: the
+    /// fieldless key serializes as the chain's one-byte `dummy_field` value.
     #[derive(serde::Serialize)]
     #[allow(dead_code)]
     struct WindowFieldMirror {
         id: Address,
+        name: [u8; 1],
         value: u64,
     }
 
@@ -836,6 +843,7 @@ mod tests {
     #[allow(dead_code)]
     struct PendingWindowFieldMirror {
         id: Address,
+        name: [u8; 1],
         value: PendingWindowMirror,
     }
 
@@ -849,6 +857,7 @@ mod tests {
     fn window_field_bytes(value: u64) -> Vec<u8> {
         let field = WindowFieldMirror {
             id: Address::new([0xcc; 32]),
+            name: [0x00],
             value,
         };
         bcs::to_bytes(&field).unwrap()
@@ -857,6 +866,7 @@ mod tests {
     fn pending_window_field_bytes(new_window_ms: u64, effective_at_ms: u64) -> Vec<u8> {
         let field = PendingWindowFieldMirror {
             id: Address::new([0xdd; 32]),
+            name: [0x00],
             value: PendingWindowMirror {
                 new_window_ms,
                 effective_at_ms,

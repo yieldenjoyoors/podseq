@@ -577,6 +577,10 @@ async fn rotation_drill_parts(
         registry: registry_id.parse().context("parsing the registry id")?,
         vault: vault_id.parse().context("parsing the vault id")?,
     };
+    eprintln!(
+        "e2e: rotation drill watcher inputs: package={} registry={} vault={}",
+        package_id, registry_id, vault_id
+    );
     let ops = OpsCaps {
         settler_cap: settler_cap
             .parse()

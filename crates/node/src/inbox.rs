@@ -2284,6 +2284,7 @@ mod tests {
     /// Mirror of `Field<inbox::WindowKey, u64>`: id + value.
     fn window_field_bytes(value: u64) -> Vec<u8> {
         let mut bytes = vec![0xee; 32];
+        bytes.push(0x00); // the fieldless key's dummy_field wire byte
         bytes.extend_from_slice(&value.to_le_bytes());
         bytes
     }
@@ -2292,6 +2293,7 @@ mod tests {
     /// id + new_window_ms + effective_at_ms.
     fn pending_window_field_bytes(new_window_ms: u64, effective_at_ms: u64) -> Vec<u8> {
         let mut bytes = vec![0xef; 32];
+        bytes.push(0x00); // the fieldless key's dummy_field wire byte
         bytes.extend_from_slice(&new_window_ms.to_le_bytes());
         bytes.extend_from_slice(&effective_at_ms.to_le_bytes());
         bytes

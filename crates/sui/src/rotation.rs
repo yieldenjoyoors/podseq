@@ -99,6 +99,10 @@ pub fn parse_rotation_state(field_bcs: &[u8]) -> Result<RotationState, Settlemen
     #[allow(dead_code)]
     struct FieldBcs {
         id: Address,
+        /// The fieldless key serializes as the chain's one-byte
+        /// `dummy_field` value, not zero bytes (see
+        /// [`crate::UNIT_STRUCT_KEY_BCS`]).
+        name: [u8; 1],
         value: RotationState,
     }
     let field: FieldBcs = bcs::from_bytes(field_bcs)
@@ -429,15 +433,44 @@ impl<T: InboxTransport> RotationWatcher<T> {
     }
 
     /// Reads both rotation states and the clock in three `get_object`s.
+    ///
+    /// The Vault's rotation state is created lazily at the first vault
+    /// rotation request — on a fresh deployment it does not exist yet, and
+    /// absence means the current active key is simply in charge (an idle
+    /// state), never an error (found live 2026-12-20: the rotation drill's
+    /// initial `status()` read 404'd on the fresh-deployment vault and died
+    /// before reaching the request that creates the state).
     pub async fn status(&self) -> Result<RotationStatus, crate::inbox::InboxError> {
         let settlement_bytes = self
             .transport
             .object_contents(&rotation_state_field_id(self.registry, self.package))
             .await?;
-        let vault_bytes = self
+        let vault_bytes = match self
             .transport
             .object_contents(&rotation_state_field_id(self.vault, self.package))
-            .await?;
+            .await
+        {
+            Ok(bytes) => bytes,
+            Err(crate::inbox::InboxError::NotFound(_)) => {
+                // The Vault's rotation state is created lazily at the first
+                // vault rotation request. Absence on a fresh deployment means
+                // the current active key is simply in charge — an idle state,
+                // never an error. Fabricate the full field-shaped bytes the
+                // parser expects: id(32) + dummy_field name byte + value.
+                let mut idle = vec![0u8; 32];
+                idle.push(0x00);
+                idle.extend_from_slice(
+                    &bcs::to_bytes(&RotationState {
+                        authority: self.active,
+                        prev: None,
+                        pending: None,
+                    })
+                    .map_err(|e| crate::inbox::InboxError::Parse(e.to_string()))?,
+                );
+                idle
+            }
+            Err(e) => return Err(e),
+        };
         let clock_bytes = self.transport.object_contents(&SUI_CLOCK_ID).await?;
         let settlement = parse_rotation_state(&settlement_bytes)
             .map_err(|e| crate::inbox::InboxError::Parse(e.to_string()))?;
@@ -880,6 +913,8 @@ mod tests {
     struct FieldMirror {
         #[allow(dead_code)]
         id: Address,
+        #[allow(dead_code)]
+        name: [u8; 1],
         value: RotationStateMirror,
     }
     #[derive(serde::Serialize)]
@@ -905,6 +940,7 @@ mod tests {
     fn field_bcs(state: RotationStateMirror) -> Vec<u8> {
         bcs::to_bytes(&FieldMirror {
             id: Address::new([0x11; 32]),
+            name: [0x00],
             value: state,
         })
         .unwrap()
@@ -1039,6 +1075,22 @@ mod tests {
                 .parse()
                 .expect("pinned id")
         );
+    }
+
+    #[test]
+    fn field_bytes_match_the_live_wire_shape() {
+        // The 2026-12-20 deployment's on-chain StateKey field contents decode
+        // as id(32) || 0x00 || authority(32) || prev-option || pending-option
+        // (verified against the sui CLI's object JSON). The fixture must
+        // produce the same shape: one dummy_field byte between id and value.
+        let bytes = field_bcs(RotationStateMirror {
+            authority: ALICE,
+            prev: None,
+            pending: None,
+        });
+        assert_eq!(bytes[32], 0x00, "fieldless key name byte");
+        let parsed = parse_rotation_state(&bytes).unwrap();
+        assert_eq!(parsed.authority, ALICE);
     }
 
     // ---------- derive_role (the table in docs/src/cap-rotation.md) ----------
@@ -1530,13 +1582,47 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn watcher_surfaces_transport_errors() {
-        let (transport, package, registry, _vault) =
+    async fn a_fresh_deployment_vault_without_a_rotation_state_is_idle_not_an_error() {
+        // A fresh deployment has no vault rotation state (it is created at
+        // the first vault rotation request). Absence must read as an idle
+        // vault under the active key — the 2026-12-20 rotation drill died
+        // here when the initial status() treated the 404 as fatal.
+        let (mut transport, package, registry, _vault) =
             mock_chain(&state(ALICE, None, None), &state(ALICE, None, None), 0);
+        transport
+            .objects
+            .remove(&rotation_state_field_id(Address::new([0x23; 32]), package));
         let watcher = RotationWatcher::new(
             transport,
             package,
             registry,
+            Address::new([0x23; 32]),
+            ALICE,
+            Some(BOB),
+        );
+
+        let status = watcher.status().await.expect("vault absence must not fail");
+        let (settler, vault, _) = {
+            let (s, v) = watcher.roles(&status);
+            (s, v, status)
+        };
+        // The active key is in charge on both objects: an absent state is an
+        // idle one, with the current authority.
+        assert_eq!(settler, Role::Active);
+        assert_eq!(vault, Role::Active);
+    }
+
+    #[tokio::test]
+    async fn watcher_surfaces_transport_errors() {
+        // Registry absence is a real misconfiguration (the deploy creates the
+        // registry-side state) and must surface; a missing VAULT state is an
+        // idle vault instead (see the fresh-deployment test below).
+        let (transport, package, _registry, _vault) =
+            mock_chain(&state(ALICE, None, None), &state(ALICE, None, None), 0);
+        let watcher = RotationWatcher::new(
+            transport,
+            package,
+            Address::new([0xEE; 32]),
             Address::new([0xEE; 32]),
             ALICE,
             Some(BOB),
