@@ -30,6 +30,7 @@ use sui_transaction_builder::{Function, ObjectInput, TransactionBuilder};
 use crate::deadline::{parse_clock, SUI_CLOCK_ID};
 use crate::inbox::{InboxFuture, InboxTransport};
 use crate::settlement::SettlementError;
+use crate::UNIT_STRUCT_KEY_BCS;
 use sui_crypto::ed25519::Ed25519PrivateKey;
 
 /// Lower bound for the requestable timelock; mirrors `rotation::MIN_DELAY_MS`.
@@ -43,8 +44,9 @@ pub const CLAIM_WINDOW_MS: u64 = 604_800_000; // 7 days
 /// Previous-owner acceptance window; mirrors `rotation::PREV_GRACE_MS`.
 pub const PREV_GRACE_MS: u64 = 600_000; // 10 minutes
 
-/// BCS encoding of the `rotation::StateKey` unit struct: no fields, no bytes.
-pub const STATE_KEY_BCS: &[u8] = &[];
+/// BCS encoding of the `rotation::StateKey` unit struct: the chain's
+/// `dummy_field` byte (see [`crate::UNIT_STRUCT_KEY_BCS`]).
+pub const STATE_KEY_BCS: &[u8] = UNIT_STRUCT_KEY_BCS;
 
 /// Authority record for one guarded object, mirrored from
 /// `rotation::RotationState`.
@@ -904,6 +906,66 @@ mod tests {
         assert_ne!(
             id,
             rotation_state_field_id(registry, Address::new([0x09; 32]))
+        );
+    }
+
+    // Pinned against the live testnet deployment from the 2026-12-20 e2e run
+    // (registry 0x8299…, package 0x688b…): the chain BCS-encodes a fieldless
+    // dynamic-field key as the single `dummy_field: false` byte 0x00, and the
+    // ids below are the on-chain `Field<…>` object ids the sui CLI listed.
+    // An empty-slice key derives different ids and every read fails with
+    // "object not found" — the 2026-12-20 rotation-drill red.
+    #[test]
+    fn field_id_matches_the_live_chain_state_key() {
+        let registry: Address =
+            "0x829904a255d71c91fa08b90dcf7677608e1a5fee0e9ad2124c3870b3e8c070be"
+                .parse()
+                .expect("pinned id");
+        let package: Address = "0x688b76b79c3ef1da3bcc4bb7501cfee5978d3ae7c2a03d64e11d120f6d3b7d18"
+            .parse()
+            .expect("pinned id");
+        assert_eq!(
+            rotation_state_field_id(registry, package),
+            "0x7f33331bfd2e25800ff43e476264e9c28b2687c03d7a06ccbfe626cbd32b4e73"
+                .parse()
+                .expect("pinned id")
+        );
+    }
+
+    #[test]
+    fn unit_struct_key_bcs_matches_the_live_chain_across_modules() {
+        // TombKey, OpsMintedKey, and UpgradeKey sit under the same registry on
+        // chain; their on-chain ids reproduce only when the key BCS is 0x00.
+        let registry: Address =
+            "0x829904a255d71c91fa08b90dcf7677608e1a5fee0e9ad2124c3870b3e8c070be"
+                .parse()
+                .expect("pinned id");
+        let package: Address = "0x688b76b79c3ef1da3bcc4bb7501cfee5978d3ae7c2a03d64e11d120f6d3b7d18"
+            .parse()
+            .expect("pinned id");
+        let field = |module: &str, name: &str| -> Address {
+            let tag: StructTag = format!("{package}::{module}::{name}")
+                .parse()
+                .expect("static type tag");
+            registry.derive_dynamic_child_id(&TypeTag::Struct(Box::new(tag)), UNIT_STRUCT_KEY_BCS)
+        };
+        assert_eq!(
+            field("rotation", "TombKey"),
+            "0xe656fa8ea2a8cb929f52fc9835cdac3c4fcb95fadeba69dce96858f450d9da47"
+                .parse()
+                .expect("pinned id")
+        );
+        assert_eq!(
+            field("rotation", "OpsMintedKey"),
+            "0x96d000c08061d6e49f7d9373aa39b892f93c966d10d84ccf20ee7163c3b725c4"
+                .parse()
+                .expect("pinned id")
+        );
+        assert_eq!(
+            field("settlement", "UpgradeKey"),
+            "0xd95782eae72c9b8a0f65b1840e667ae5c9e391a73d5ab59f490ee4c0b1bc3f8d"
+                .parse()
+                .expect("pinned id")
         );
     }
 

@@ -16,6 +16,18 @@ pub mod state_root;
 pub mod wire;
 
 use podseq_core::{BlobId, Block, DataAvailability, Settlement};
+
+/// BCS bytes of a **fieldless** dynamic-field key.
+///
+/// The chain encodes a key struct with no fields as the single
+/// `dummy_field: false` byte `0x00` — verified live against four on-chain
+/// fields (`rotation::StateKey`, `rotation::TombKey`,
+/// `rotation::OpsMintedKey`, `settlement::UpgradeKey`; pinned by the rotation
+/// tests). Deriving a dynamic-field id for such a key with an empty slice
+/// yields a different object id, and every read of it fails with
+/// "object not found".
+pub const UNIT_STRUCT_KEY_BCS: &[u8] = &[0x00];
+
 use serde::Deserialize;
 use std::sync::{Arc, RwLock};
 use thiserror::Error;

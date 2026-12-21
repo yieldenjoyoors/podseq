@@ -13,9 +13,11 @@ use sui_transaction_builder::{Function, ObjectInput, TransactionBuilder};
 use crate::deadline::SUI_CLOCK_ID;
 use crate::inbox::{InboxError, InboxTransport};
 use crate::settlement::SettlementError;
+use crate::UNIT_STRUCT_KEY_BCS;
 
-/// BCS encoding of the `settlement::PeerKey` unit struct: no fields, no bytes.
-pub const PEER_KEY_BCS: &[u8] = &[];
+/// BCS encoding of the `settlement::PeerKey` unit struct: the chain's
+/// `dummy_field` byte (see [`crate::UNIT_STRUCT_KEY_BCS`]).
+pub const PEER_KEY_BCS: &[u8] = UNIT_STRUCT_KEY_BCS;
 
 /// Returns the `settlement::PeerKey` type tag under `package`.
 #[must_use]

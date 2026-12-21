@@ -20,6 +20,7 @@ use thiserror::Error;
 
 use crate::deadline::SUI_CLOCK_ID;
 use crate::settlement::{field_contents, object_contents, SettlementError};
+use crate::UNIT_STRUCT_KEY_BCS;
 
 /// A boxed, sendable future returned by the transport trait, so the trait is
 /// object-safe (`Arc<dyn InboxTransport>`) without an async-trait dependency.
@@ -307,8 +308,8 @@ pub const MIN_WIDEN_DELAY_MS: u64 = 600_000;
 pub const MAX_WIDEN_DELAY_MS: u64 = 604_800_000;
 
 /// BCS encoding of the `inbox::WindowKey` and `inbox::PendingWindowKey` unit
-/// structs: no fields, no bytes.
-pub const WINDOW_KEY_BCS: &[u8] = &[];
+/// structs: the chain's `dummy_field` byte (see [`crate::UNIT_STRUCT_KEY_BCS`]).
+pub const WINDOW_KEY_BCS: &[u8] = UNIT_STRUCT_KEY_BCS;
 
 /// Mirrors `inbox::PendingWindow`: a staged widening, applied by `submit`
 /// from `effective_at_ms` on without any further transaction.
