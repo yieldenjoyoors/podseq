@@ -13,8 +13,8 @@ use tracing::{info, warn};
 
 use podseq_core::runtime::{RunnerTrait as _, Supervisor as _};
 
-use podseq::bridge;
 use podseq::block_signer;
+use podseq::bridge;
 use podseq::config::{Config, P2pConfig as ConfigP2p};
 use podseq::full_node;
 use podseq::gas;

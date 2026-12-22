@@ -170,13 +170,16 @@ mod tests {
     #[test]
     fn signer_pubkey_roundtrips_and_carries_on_the_header() {
         use crate::{BlockSigner, Header};
-        use sui_crypto::{Signer, Verifier};
+        use sui_crypto::Verifier;
         use sui_sdk_types::Ed25519PublicKey;
 
         let key = parse_signer_key(BECH32_KEY).expect("bech32 key should parse");
         let signer = Ed25519BlockSigner::from_key(key.clone());
         let carried = signer.signer_pubkey();
-        assert_eq!(carried, <Ed25519PublicKey as Into<[u8; 32]>>::into(key.public_key()));
+        assert_eq!(
+            carried,
+            <Ed25519PublicKey as Into<[u8; 32]>>::into(key.public_key())
+        );
 
         let header = Header {
             height: 1,

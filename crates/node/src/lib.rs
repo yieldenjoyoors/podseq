@@ -5,8 +5,8 @@
 
 #![forbid(unsafe_code)]
 
-pub mod bridge;
 pub mod block_signer;
+pub mod bridge;
 pub mod carrier;
 pub mod config;
 pub mod full_node;
