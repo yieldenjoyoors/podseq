@@ -11,11 +11,19 @@ broadcast.
 
 The canonical `BlockSigner` implementation lives in `podseq-core`, next to the
 trait. It signs block headers with an ed25519 key loaded from a `suiprivkey`
-file. Full nodes verify signatures against the configured
-`signer.sequencer_pubkey`.
+file, and the header carries the signer's public key: the key is part of the
+signing message, so the signature commits to it. Full nodes verify the
+signature against the carried key and anchor it to the registry's rotation
+state (`sui.settlement_package_id` + `sui.registry_id`), keeping
+`signer.sequencer_pubkey` as the fallback for keyless blocks and the key it
+names — a rotation swaps signing keys without a full-node reconfig. In the
+runner the signer is a `HotBlockSigner`: the file key until the rotation
+watcher's adopt lands, then the adopted key.
 
 ```rust
 let signer = Ed25519BlockSigner::from_suiprivkey_file(path)?;
+let mut header = payload_into_block(&built)?.header;
+header.signer_pubkey = Some(signer.signer_pubkey());
 let signature = signer.sign_header(&header)?;
 ```
 
