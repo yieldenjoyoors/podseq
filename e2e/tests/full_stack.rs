@@ -619,8 +619,8 @@ async fn rotation_roles(
 /// steering prefix — the `OpsCap` holder requests the rotation at the
 /// on-chain minimum timelock (visible as pending on BOTH objects), and the
 /// authority cancels it. Nothing swaps here: the claim would change the
-/// block-signing key mid-run, and the halt drill's full-node leg pins that
-/// key statically (documented gap; see `run_rotation_drill_finish`).
+/// block-signing key mid-run, and the halt drill wants a rotation-free
+/// chain around its forced-entry window (the finish claims after it).
 async fn run_rotation_drill_stage(
     stack: &FullStack,
     sui_key: &Ed25519PrivateKey,
@@ -706,10 +706,11 @@ async fn run_rotation_drill_stage(
 /// claimed, adopted, and retired on chain, and requires heights settled
 /// AFTER the swap to land under the new authority.
 ///
-/// The claim swaps the block-signing key. The full-node leg verifies block
-/// signatures against a statically configured pubkey, so its sync stalls at
-/// the adopt until verification follows the chain — a documented gap this
-/// drill intentionally schedules last (cap-rotation.md, residual risks).
+/// The claim swaps the block-signing key. The full node follows the rotation
+/// from chain data: blocks carry the signer key, and verification anchors it
+/// to the registry's rotation state, so the final assertion requires the
+/// full node's sync to continue past heights settled after the swap —
+/// without any config repoint (cap-rotation.md, K3).
 async fn run_rotation_drill_finish(
     stack: &FullStack,
     sui_key: &Ed25519PrivateKey,
@@ -817,6 +818,41 @@ async fn run_rotation_drill_finish(
         "settlement continued under the staged key: height {target} settled on chain\n"
     ));
     println!("e2e: post-swap settle landed at height {target}");
+
+    // Full-node continuity: blocks settled after the swap carry the new
+    // signer key. The full node anchors the carried key to the registry's
+    // rotation state, so its applied height must advance past `target`
+    // without any config repoint — the K3 acceptance signal for the whole
+    // rotation-follow slice.
+    let metrics_http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()?;
+    let sync_deadline = Instant::now() + Duration::from_secs(240);
+    loop {
+        let applied = full_node_gauge(&metrics_http, stack, "podseq_block_height")
+            .await
+            .context("scraping the full node's applied block height")?
+            .unwrap_or(0);
+        if applied >= target as i64 {
+            break;
+        }
+        if stack.podseq_exited() {
+            stack.dump_logs();
+            bail!("podseq container exited while waiting for the full node to sync through the swap");
+        }
+        if Instant::now() >= sync_deadline {
+            stack.dump_logs();
+            bail!(
+                "full node never applied past height {target} after the key swap — \
+                 carried-key verification failed"
+            );
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+    journal.push_str(&format!(
+        "full node synced through the swap: applied height reached {target}\n"
+    ));
+    println!("e2e: full node followed the rotation, applied past height {target}");
 
     let _ = write_evidence(
         &resolve_log_dir(stack.project_name()),
