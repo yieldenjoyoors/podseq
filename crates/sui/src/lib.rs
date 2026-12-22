@@ -581,6 +581,7 @@ mod tests {
                 parent_hash: [0; 32],
                 state_root: [1; 32],
                 timestamp: 1,
+                signer_pubkey: None,
             },
             data: vec![1, 2, 3],
             signature: None,

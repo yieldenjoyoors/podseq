@@ -910,6 +910,7 @@ mod tests {
                 parent_hash: [height as u8; 32],
                 state_root: [(height + 1) as u8; 32],
                 timestamp: 1_700_000_000 + height,
+                signer_pubkey: None,
             },
             data: vec![0u8; (height * 10) as usize],
             signature: Some([7u8; 64]),

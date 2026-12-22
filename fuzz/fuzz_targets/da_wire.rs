@@ -30,6 +30,13 @@ fn block_from(seed: &[u8], signed: bool) -> Block {
             parent_hash: fill(seed, 8),
             state_root: fill(seed, 40),
             timestamp: u64::from_le_bytes(fill(seed, 72)),
+            // The carried signer key flips with a seed bit, so both wire
+            // shapes (keyed and keyless) stay in the corpus.
+            signer_pubkey: if seed[1] & 0x80 == 0 {
+                None
+            } else {
+                Some(fill(seed, 136))
+            },
         },
         data: fill::<24>(seed, 80).to_vec(),
         signature: if signed { Some(fill(seed, 104)) } else { None },

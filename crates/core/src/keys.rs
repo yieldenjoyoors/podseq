@@ -74,6 +74,13 @@ impl Ed25519BlockSigner {
         Ok(Self { key })
     }
 
+    /// Builds a signer from an already-parsed key — the rotation watcher's
+    /// hot-swap path, which holds keys in memory, not files.
+    #[must_use]
+    pub fn from_key(key: Ed25519PrivateKey) -> Self {
+        Self { key }
+    }
+
     /// Returns the sequencer's ed25519 public key.
     #[must_use]
     pub fn pub_key(&self) -> Ed25519PublicKey {
@@ -98,6 +105,10 @@ impl BlockSigner for Ed25519BlockSigner {
             return Err(Error::Execution("unexpected signature scheme".into()));
         };
         Ok(signature.into())
+    }
+
+    fn signer_pubkey(&self) -> [u8; 32] {
+        self.key.public_key().into()
     }
 }
 
@@ -147,5 +158,36 @@ mod tests {
     fn rejects_garbage() {
         assert!(parse_signer_key("not-a-key").is_err());
         assert!(parse_signer_key("").is_err());
+    }
+
+    #[test]
+    fn signer_pubkey_roundtrips_and_carries_on_the_header() {
+        use crate::{BlockSigner, Header};
+        use sui_crypto::{Signer, Verifier};
+        use sui_sdk_types::Ed25519PublicKey;
+
+        let key = parse_signer_key(BECH32_KEY).expect("bech32 key should parse");
+        let signer = Ed25519BlockSigner::from_key(key.clone());
+        let carried = signer.signer_pubkey();
+        assert_eq!(carried, <Ed25519PublicKey as Into<[u8; 32]>>::into(key.public_key()));
+
+        let header = Header {
+            height: 1,
+            parent_hash: [0; 32],
+            state_root: [0; 32],
+            timestamp: 1,
+            signer_pubkey: Some(carried),
+        };
+        let sig = signer.sign_header(&header).expect("header should sign");
+        let vk = sui_crypto::ed25519::Ed25519VerifyingKey::new(&key.public_key())
+            .expect("verifying key builds");
+        let sui_sig = sui_sdk_types::Ed25519Signature::new(sig);
+        vk.verify(&header.signing_message(), &sui_sig)
+            .expect("signature verifies under the carried key");
+
+        let mut keyless = header.clone();
+        keyless.signer_pubkey = None;
+        vk.verify(&keyless.signing_message(), &sui_sig)
+            .expect_err("a keyed signature never verifies on a keyless message");
     }
 }

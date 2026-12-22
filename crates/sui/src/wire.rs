@@ -2,6 +2,13 @@
 //!
 //! Uses BCS (Binary Canonical Serialization) for compact, deterministic encoding.
 //! A [`podseq_core::Block`] serializes as: header fields + data + optional signature.
+//!
+//! The wire carries the header's optional signer key alongside the signature;
+//! batches encoded before the field existed (pre-carry blobs already settled
+//! on chain) do not decode under this reader — DA consumption cursors are
+//! forward-only, so only a fresh full node bootstrapping against a chain
+//! with pre-carry settled heights would hit that, and such a chain has no
+//! other wire to speak.
 
 use podseq_core::{Block, Header};
 use serde::{Deserialize, Serialize};
@@ -17,6 +24,7 @@ pub(crate) struct WireBlock {
     pub timestamp: u64,
     pub data: Vec<u8>,
     pub signature: Option<Vec<u8>>,
+    pub signer_pubkey: Option<[u8; 32]>,
 }
 
 impl From<&Block> for WireBlock {
@@ -29,6 +37,7 @@ impl From<&Block> for WireBlock {
             timestamp: h.timestamp,
             data: block.data.clone(),
             signature: block.signature.map(|s| s.to_vec()),
+            signer_pubkey: h.signer_pubkey,
         }
     }
 }
@@ -41,6 +50,7 @@ impl From<WireBlock> for Block {
                 parent_hash: w.parent_hash,
                 state_root: w.state_root,
                 timestamp: w.timestamp,
+                signer_pubkey: w.signer_pubkey,
             },
             data: w.data,
             signature: w.signature.and_then(|s| s.try_into().ok()),
@@ -94,6 +104,7 @@ mod tests {
                 parent_hash: [1; 32],
                 state_root: [2; 32],
                 timestamp: 1_700_000_000,
+                signer_pubkey: None,
             },
             data: vec![0xde, 0xad, 0xbe, 0xef],
             signature: None,
@@ -156,6 +167,13 @@ mod tests {
     }
 
     fn wire_batch_bytes(signature: Option<Vec<u8>>) -> Vec<u8> {
+        wire_batch_bytes_with_key(signature, None)
+    }
+
+    fn wire_batch_bytes_with_key(
+        signature: Option<Vec<u8>>,
+        signer_pubkey: Option<[u8; 32]>,
+    ) -> Vec<u8> {
         let wire = WireBlock {
             height: 1,
             parent_hash: [7u8; 32],
@@ -163,6 +181,7 @@ mod tests {
             timestamp: 1_700_000_000,
             data: vec![1, 2, 3],
             signature,
+            signer_pubkey,
         };
         bcs::to_bytes(&vec![wire]).unwrap()
     }
@@ -189,5 +208,19 @@ mod tests {
     fn rejects_empty_batch() {
         let err = decode(&[0x00]).expect_err("an empty batch must fail the decode");
         assert!(matches!(err, Error::InvalidBatch(_)));
+    }
+
+    #[test]
+    fn roundtrips_carried_signer_key() {
+        let mut block = sample_block();
+        block.header.signer_pubkey = Some([0x42; 32]);
+        let decoded = decode(&encode(&[block.clone()]).unwrap()).unwrap();
+        assert_eq!(decoded[0].header.signer_pubkey, Some([0x42; 32]));
+        assert_eq!(decoded[0], block);
+
+        let bytes = wire_batch_bytes_with_key(Some(vec![0xab; 64]), Some([7; 32]));
+        let blocks = decode(&bytes).unwrap();
+        assert_eq!(blocks[0].header.signer_pubkey, Some([7; 32]));
+        assert_eq!(blocks[0].signature, Some([0xab; 64]));
     }
 }

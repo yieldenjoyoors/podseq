@@ -24,6 +24,7 @@ fn sample_block(height: u64, fill: u8) -> Block {
             parent_hash: [0; 32],
             state_root: [fill; 32],
             timestamp: height * 1000,
+            signer_pubkey: None,
         },
         data: vec![fill; 128],
         signature: Some([0xcc; 64]),
