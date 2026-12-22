@@ -102,15 +102,25 @@ an attacker with the settle key cannot rotate, and vice versa). Two shapes:
   in the correct role.
 
 Verify after the claim: `RotationClaimed` events on both objects, settlement
-continues (`latest_height` advances), `deadline_status` stays 1.
+continues (`latest_height` advances), `deadline_status` stays 1, and every
+full node keeps syncing (its `podseq_block_height` advances past heights
+settled after the swap).
 
-**Full nodes need their `signer.sequencer_pubkey` re-pointed after a
-rotation.** Block signatures verify against that static config value, so a
-full node stalls on the first post-adopt block until its config names the new
-key. Closing this properly — verification following the chain's rotation
-state instead of config — is a tracked gap (see Cap Rotation, residual
-risks); until then, update every full node's config as part of the rotation
-procedure.
+**Full nodes follow a rotation from chain data.** Blocks carry the signer's
+ed25519 public key in the header; the full node verifies the signature
+against that key and anchors it to the registry's rotation state — the
+current authority, plus the previous authority inside its grace window.
+`signer.sequencer_pubkey` stays the fallback for keyless blocks and for the
+key it names. Two ordering rules:
+
+- Upgrade every full node to a binary with carried-key verification BEFORE
+  rotating. An older binary verifies against the static pin only and stalls
+  on the first post-adopt block.
+- The pinned key must be the key that held the authority before the first
+  rotation the node follows; a full node joining later pins whichever key
+  is currently the authority. `sui.settlement_package_id` must be set —
+  without it the node cannot anchor a carried key and rejects blocks that
+  carry a non-configured one.
 
 ### Upgrading the Move package
 
@@ -187,7 +197,8 @@ evidence dir on pass **and** fail — copy the pattern for manual ops.
 - **Validated in CI (live, full-stack):** stop → full-node halt verdict from
   chain data alone → restart → late inclusion → verdict back to active;
   forced-inclusion carrier flow through a fresh deploy; faucet-funded
-  run budget; loadgen at 23.3 included tps (p95 19.1 s).
-- **Designed and fuzzed, not yet drilled live:** key rotation is exercised on
-  testnet (two full cycles, 2026-11-14) but not yet inside the automated
-  drill; mainnet-scale DA costs are modeled but not yet measured.
+  run budget; loadgen at 23.3 included tps (p95 19.1 s); the rotation drill
+  — staging, claim → adopt → retire, settlement under the swapped key, and
+  the full node syncing through the swap from chain data alone.
+- **Designed and fuzzed, not yet drilled live:** mainnet-scale DA costs are
+  modeled but not yet measured.

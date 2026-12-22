@@ -502,27 +502,27 @@ Consumers follow the pointer instead of editing config:
 
 ## Residual risks and follow-ups
 
-- **Full-node block-signature verification does not follow a rotation.**
-  `signer.sequencer_pubkey` is static config; a full node verifies every
-  block's signature against it. A rotation swaps the block-signing key (the
-  watcher's adopt), so from the first post-adopt block the full node rejects
-  signatures and its sync stalls until its config is re-pointed. Sui-side
-  verification is unaffected (settlement, deadline, and state-root checks
-  read chain state, not the block-signing key). Design direction: the block
-  header carries the signer's ed25519 public key; the full node verifies the
-  signature against that key and then anchors it by checking that the key's
-  Sui address (`blake2b256(0x00 || pubkey)`) is in the set the Registry's
-  `RotationState` authorizes — the current authority, plus the previous
-  authority inside its grace window (`rotation::accepted_block_signers`, the
-  chain data the full node already reads). Config stays the fallback for
-  blocks without a carried key (pre-wire-change blocks). Verifying from the
-  chain state ALONE is not possible: the Sui address is a one-way hash of
-  the public key, so an address in the rotation state cannot be turned back
-  into a verifying key. The wire change rides the DA-wire fuzz corpus. The
-  full-stack rotation drill (2026-12-20) schedules its assertions after
-  the full-node leg for exactly this reason. Revisit trigger: the first
-  production rotation with a running full node — the reconfig must be in
-  the runbook procedure before then.
+- **Full-node block-signature verification follows a rotation (closed).**
+  The last sequencer-trusting piece of verification is gone: the block
+  header carries the signer's ed25519 public key, the sequencer swaps its
+  block-signing key at the watcher's adopt (`HotBlockSigner` over the shared
+  adopt cell), and the full node verifies the signature against the carried
+  key — which the signing message commits to — then anchors it by checking
+  that the key's Sui address (`blake2b256(0x00 || pubkey)`) is in the set
+  the Registry's `RotationState` authorizes (`rotation::accepted_block_signers`,
+  the chain data the full node already reads). The static
+  `signer.sequencer_pubkey` stays the fallback for keyless blocks
+  (pre-wire blobs) and for the key it names. Anchoring from the chain state
+  ALONE is not possible: the Sui address is a one-way hash of the public
+  key, so an address in the rotation state cannot be turned back into a
+  verifying key — the header must supply it, and the header supply is
+  trustworthy precisely because the signature commits to it. The wire
+  change rides the DA-wire fuzz corpus (both shapes seeded), and the
+  full-stack rotation drill requires the full node to apply heights settled
+  after the swap with no config repoint. Ordering rule for operators: a
+  full node must run a carried-key binary before the first rotation it has
+  to follow, and needs `sui.settlement_package_id` set (see the runbook's
+  rotation procedure).
 - **Pre-claim compromise of the current key** can cancel a pending rotation but
   can no longer steer one: requesting requires the object's `OpsCap` (see ops
   custody above), which the sequencer key does not hold. The remaining power —

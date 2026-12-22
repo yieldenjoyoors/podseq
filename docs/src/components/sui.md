@@ -71,7 +71,9 @@ is shared across its heights). Implemented in-process via:
 
 Mandatory in sequencer mode: every produced block is committed, so full nodes
 can verify data availability for every height. Full nodes never sign; they
-verify against `signer.sequencer_pubkey`.
+verify each block against the header-carried signer key, anchored to the
+registry's rotation state (`signer.sequencer_pubkey` remains the fallback —
+see [block signing](./sequencer.md#ed25519blocksigner)).
 
 ## Enshrined bridge
 
