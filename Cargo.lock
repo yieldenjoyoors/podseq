@@ -4019,6 +4019,7 @@ dependencies = [
  "base64 0.23.1",
  "commonware-runtime",
  "serde",
+ "serde_json",
  "sui-crypto",
  "sui-sdk-types",
 ]

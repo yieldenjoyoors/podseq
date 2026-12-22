@@ -13,6 +13,7 @@ fn sample_block(height: u64) -> Block {
             parent_hash: [0; 32],
             state_root: [height as u8; 32],
             timestamp: height * 1000,
+            signer_pubkey: None,
         },
         data: vec![0xde, 0xad, 0xbe, 0xef],
         signature: None,
@@ -50,6 +51,11 @@ impl BlockSigner for TestSigner {
             return Err(podseq_core::Error::Execution("unexpected scheme".into()));
         };
         Ok(signature.into())
+    }
+
+    fn signer_pubkey(&self) -> [u8; 32] {
+        use sui_crypto::Signer;
+        self.key.public_key().into()
     }
 }
 

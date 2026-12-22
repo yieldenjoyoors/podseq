@@ -2037,6 +2037,7 @@ mod block_gate_tests {
             parent_hash: parent.into(),
             state_root: [0x44; 32],
             timestamp: height * 2,
+            signer_pubkey: None,
         };
         podseq_core::Block {
             header,
@@ -2331,6 +2332,7 @@ mod block_gate_tests {
                 parent_hash: HEAD_HASH.into(),
                 state_root: [0x44; 32],
                 timestamp: 10,
+                signer_pubkey: None,
             };
             let block = podseq_core::Block {
                 header,
@@ -2459,6 +2461,7 @@ mod block_gate_tests {
             parent_hash: parent.into(),
             state_root: [0x44; 32],
             timestamp,
+            signer_pubkey: None,
         }
     }
 

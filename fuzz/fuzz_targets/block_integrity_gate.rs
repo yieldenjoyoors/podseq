@@ -116,6 +116,7 @@ fn decode_event(data: &[u8], off: usize, head: (B256, u64)) -> Event {
         parent_hash: *h(0).as_ref(),
         state_root: *h(26).as_ref(),
         timestamp: h_ts,
+        signer_pubkey: None,
     };
 
     let p_number = height_near(h_height, b(20), q(2));

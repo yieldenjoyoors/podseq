@@ -241,6 +241,7 @@ pub fn payload_into_block(built: &BuiltPayload) -> Result<Block, Error> {
         parent_hash: inner.parent_hash.into(),
         state_root: inner.state_root.into(),
         timestamp: built.timestamp,
+        signer_pubkey: None,
     };
     let data = serde_json::to_vec(&built.payload)
         .map_err(|e| Error::Execution(format!("encode payload: {e}")))?;

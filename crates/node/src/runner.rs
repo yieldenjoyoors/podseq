@@ -793,6 +793,7 @@ mod tests {
                 parent_hash: [0; 32],
                 state_root: [0; 32],
                 timestamp: height,
+                signer_pubkey: None,
             },
             data,
             signature: None,

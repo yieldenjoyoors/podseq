@@ -146,6 +146,7 @@ mod tests {
             parent_hash: [0; 32],
             state_root: root,
             timestamp: 1_000,
+            signer_pubkey: None,
         };
         let command = state_root_command(true, &header);
         assert_eq!(command.as_deref(), Some(root.as_slice()));
@@ -158,6 +159,7 @@ mod tests {
             parent_hash: [0; 32],
             state_root: [7; 32],
             timestamp: 1_000,
+            signer_pubkey: None,
         };
         assert_eq!(state_root_command(false, &header), None);
     }

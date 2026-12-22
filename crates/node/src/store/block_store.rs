@@ -83,6 +83,7 @@ mod tests {
                 parent_hash: [0; 32],
                 state_root: [height as u8; 32],
                 timestamp: height,
+                signer_pubkey: None,
             },
             data: vec![1, 2, 3],
             signature: None,

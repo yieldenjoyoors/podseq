@@ -1824,6 +1824,7 @@ mod tests {
             parent_hash: [0; 32],
             state_root: [9; 32],
             timestamp: 1_000,
+            signer_pubkey: None,
         };
         let package = Address::new([0x44; 32]);
         let registry = Address::new([0x33; 32]);
