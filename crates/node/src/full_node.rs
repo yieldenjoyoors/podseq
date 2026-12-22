@@ -18,6 +18,7 @@ use podseq_engine::{Engine, EngineError, PARENT_BEACON_BLOCK_ROOT};
 use podseq_p2p::{AdmissionHandle, BlockReceiver};
 use podseq_sui::inbox::{InboxError, InboxTransport, SuiInboxTransport};
 use podseq_sui::peers::PeerBookReader;
+use podseq_sui::rotation::BlockSignerFeed;
 use podseq_sui::state_root::StateRootReader;
 use podseq_sui::{
     deadline::{DeadlineError, DeadlineStatus},
@@ -272,6 +273,15 @@ pub struct FullNode {
     state_store: StateStore,
     p2p_receiver: Option<BlockReceiver>,
     sequencer_pubkey: Option<sui_crypto::ed25519::Ed25519VerifyingKey>,
+    /// The configured key's raw bytes, to tell blocks carrying the pinned
+    /// key (the operator's trust anchor) from blocks carrying a rotated key
+    /// (anchored to chain state below).
+    configured_pubkey: [u8; 32],
+    /// Chain-derived block-signer authorization over the registry's rotation
+    /// state and the Sui clock. `None` when `sui.settlement_package_id` is
+    /// unset or invalid — blocks carrying a non-configured key are then
+    /// rejected instead of trusted.
+    signer_feed: Option<BlockSignerFeed<SuiInboxTransport>>,
     /// Cached commitments-table UID (immutable).
     table_uid: Option<sui_sdk_types::Address>,
     /// Trustless deadline monitor over the shared inbox; `None` when no
@@ -323,6 +333,7 @@ impl FullNode {
             .with_context(|| format!("invalid sequencer_pubkey: {pubkey_hex}"))?;
         let sequencer_pubkey = sui_crypto::ed25519::Ed25519VerifyingKey::new(&public_key)
             .context("building sequencer verifying key")?;
+        let configured_pubkey: [u8; 32] = public_key.into();
         let sequencer_address = public_key.derive_address();
         info!("Checking sequencer address in full-node mode: {sequencer_address}");
 
@@ -367,6 +378,8 @@ impl FullNode {
         // node cannot detect a halt on its own.
         let deadline = build_deadline_monitor(config);
 
+        let signer_feed = build_signer_feed(config, &registry_id);
+
         // Committee admission: register the chain-derived peer book under
         // its on-chain version, so peering is a property of the chain, not
         // of operator configuration.
@@ -386,6 +399,8 @@ impl FullNode {
             state_store: StateStore::new(&config.data_dir),
             p2p_receiver,
             sequencer_pubkey: Some(sequencer_pubkey),
+            configured_pubkey,
+            signer_feed,
             table_uid: None,
             deadline,
             halt_gate: HaltGate::default(),
@@ -527,7 +542,7 @@ impl FullNode {
                 .find(|b| b.header.height == height)
                 .with_context(|| format!("height {height} not found in DA batch"))?;
 
-            self.verify_signature(&block)?;
+            self.verify_signature(&block).await?;
             self.apply_and_finalize(&block).await?;
             self.verify_and_record_state_root(height, &block.header.state_root)
                 .await?;
@@ -583,16 +598,27 @@ impl FullNode {
         Ok(())
     }
 
-    fn verify_signature(&self, block: &podseq_core::Block) -> Result<()> {
-        let pubkey = self
+    /// Verifies a block's signature. A block carrying the configured key
+    /// (or no key at all — pre-carry blocks) verifies against that pin; a
+    /// block carrying a different key verifies under the carried key — the
+    /// signing message commits to it — and is then anchored to chain state:
+    /// its address must be in the registry rotation state's authorized
+    /// signer set at the clock's now. A missing rotation state means a
+    /// pre-entombment chain, which cannot produce a non-configured signer,
+    /// so the block is rejected; a degraded feed read fails the height so
+    /// the sync retries, and never accepts an unanchored key.
+    async fn verify_signature(&self, block: &podseq_core::Block) -> Result<()> {
+        let config_key = self
             .sequencer_pubkey
             .as_ref()
             .context("cannot verify blocks: no sequencer public key configured")?;
-        if let Err(e) = podseq_sui::verify_block_signature(block, pubkey) {
-            error!(height = block.header.height, error = %e, "signature verification FAILED");
-            anyhow::bail!(e);
-        }
-        Ok(())
+        verify_signature_anchored(
+            block,
+            config_key,
+            self.configured_pubkey,
+            self.signer_feed.as_ref(),
+        )
+        .await
     }
 
     async fn poll_p2p(&mut self) -> Result<()> {
@@ -627,7 +653,7 @@ impl FullNode {
             }
         };
 
-        self.verify_signature(&block)?;
+        self.verify_signature(&block).await?;
         self.handle_announced_block(&block).await
     }
 
@@ -636,7 +662,7 @@ impl FullNode {
     /// skipped and the DA path re-adjudicates the same height from the
     /// settled blob.
     async fn handle_announced_block(&mut self, block: &podseq_core::Block) -> Result<()> {
-        self.verify_signature(block)?;
+        self.verify_signature(block).await?;
         match self.apply_block(block).await {
             Ok(ApplyOutcome::Applied) => Ok(()),
             Ok(ApplyOutcome::Rejected(rejection)) => {
@@ -1020,6 +1046,142 @@ fn build_state_root_reader(config: &Config) -> Option<StateRootReader<SuiInboxTr
         _ => {
             warn!(
                 "full node: sui.registry_id/sui.settlement_package_id unset or invalid — settled-root verification disabled (the node will not detect a dishonest settled root)"
+            );
+            None
+        }
+    }
+}
+
+/// Verifies a block's signature against the configured pin and, for a
+/// carried key that differs from the pin, the registry rotation state.
+///
+/// A block carrying the configured key (or no key at all — pre-carry
+/// blocks) verifies against the pin alone. A block carrying a different key
+/// verifies under the carried key — the signing message commits to it — and
+/// is then anchored to chain state: its address must be in the authorized
+/// signer set at the clock's now. A missing rotation state means a
+/// pre-entombment chain, which cannot produce a non-configured signer, so
+/// the block is rejected; a degraded feed read fails the height so the sync
+/// retries, and never accepts an unanchored key.
+async fn verify_signature_anchored<F: InboxTransport>(
+    block: &podseq_core::Block,
+    config_key: &sui_crypto::ed25519::Ed25519VerifyingKey,
+    configured_pubkey: [u8; 32],
+    signer_feed: Option<&BlockSignerFeed<F>>,
+) -> Result<()> {
+    let carried = block.header.signer_pubkey;
+    let Some(carried_key) = carried else {
+        return verify_with(block, config_key);
+    };
+    if carried_key == configured_pubkey {
+        return verify_with(block, config_key);
+    }
+
+    let carried_pubkey = sui_sdk_types::Ed25519PublicKey::new(carried_key);
+    let carried_vk = sui_crypto::ed25519::Ed25519VerifyingKey::new(&carried_pubkey)
+        .context("building carried-key verifying key")?;
+    if let Err(e) = podseq_sui::verify_block_signature(block, &carried_vk) {
+        error!(
+            height = block.header.height,
+            error = %e,
+            "signature verification FAILED under the carried key"
+        );
+        anyhow::bail!(e);
+    }
+
+    let feed = signer_feed.context(
+        "block carries a non-configured signer key but sui.settlement_package_id \
+         is unset — the key cannot be anchored to chain state; configure the \
+         package id to follow rotations",
+    )?;
+    let address = carried_pubkey.derive_address();
+    match feed.read().await {
+        Ok(signers) if signers.contains(&address) => {
+            debug!(
+                height = block.header.height,
+                signer = %address,
+                "carried signer key authorized by the registry rotation state"
+            );
+            Ok(())
+        }
+        Ok(signers) => {
+            error!(
+                height = block.header.height,
+                signer = %address,
+                ?signers,
+                "carried signer key is NOT authorized by the registry rotation \
+                 state — rejecting the block"
+            );
+            bail!(
+                "block {} signed by unauthorized key {}",
+                block.header.height,
+                address
+            );
+        }
+        Err(InboxError::NotFound(_)) => {
+            error!(
+                height = block.header.height,
+                signer = %address,
+                "no rotation state on chain to anchor the carried key — rejecting \
+                 the block (a pre-entombment chain cannot produce such blocks)"
+            );
+            bail!(
+                "block {} carries a key the chain cannot authorize",
+                block.header.height
+            );
+        }
+        Err(e) => {
+            error!(
+                height = block.header.height,
+                error = %e,
+                "signer-key feed read failed; the height retries next poll"
+            );
+            bail!("signer-key anchor read failed: {e}");
+        }
+    }
+}
+
+fn verify_with(
+    block: &podseq_core::Block,
+    pubkey: &sui_crypto::ed25519::Ed25519VerifyingKey,
+) -> Result<()> {
+    if let Err(e) = podseq_sui::verify_block_signature(block, pubkey) {
+        error!(height = block.header.height, error = %e, "signature verification FAILED");
+        anyhow::bail!(e);
+    }
+    Ok(())
+}
+
+/// Builds the chain-derived block-signer feed: the registry's rotation
+/// state plus the Sui clock, over the same transport as the other read-only
+/// verifiers. `None` when the package id is missing or unparseable — blocks
+/// carrying a non-configured signer key are then rejected (fail closed),
+/// while pin-keyed and keyless blocks keep verifying.
+fn build_signer_feed(
+    config: &Config,
+    registry_id: &str,
+) -> Option<BlockSignerFeed<SuiInboxTransport>> {
+    let registry = podseq_sui::settlement::parse_address(registry_id, "sui.registry_id").ok()?;
+    let package = config
+        .sui
+        .settlement_package_id
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .and_then(|s| podseq_sui::settlement::parse_address(s, "sui.settlement_package_id").ok());
+    match package {
+        Some(package) => {
+            info!("full node: chain-anchored block-signer verification enabled");
+            Some(BlockSignerFeed::new(
+                SuiInboxTransport::new(&config.sui.rpc_url),
+                package,
+                registry,
+            ))
+        }
+        None => {
+            warn!(
+                "full node: sui.settlement_package_id unset or invalid — a rotated block \
+                 signer cannot be anchored to chain state; blocks carrying a \
+                 non-configured key will be rejected"
             );
             None
         }
@@ -2186,6 +2348,8 @@ mod block_gate_tests {
             state_store: StateStore::new(&dir),
             p2p_receiver: None,
             sequencer_pubkey: None,
+            configured_pubkey: [0; 32],
+            signer_feed: None,
             table_uid: None,
             deadline: None,
             halt_gate: HaltGate::default(),
@@ -2584,5 +2748,333 @@ mod block_gate_tests {
             })
         );
         assert_eq!(gate.position(), (BLOCK_HASH, 5));
+    }
+
+    // --- chain-anchored signer-key verification (K3) ---
+
+    use std::collections::BTreeMap;
+    use sui_crypto::{Signer, Verifier};
+    use sui_sdk_types::Address as SuiAddress;
+
+    #[derive(serde::Serialize)]
+    struct PrevMirror {
+        addr: SuiAddress,
+        until_ms: u64,
+    }
+
+    #[derive(serde::Serialize)]
+    struct PendingMirror {
+        to: SuiAddress,
+        eligible_at_ms: u64,
+    }
+
+    #[derive(serde::Serialize)]
+    struct RotationStateMirror {
+        authority: SuiAddress,
+        prev: Option<PrevMirror>,
+        pending: Option<PendingMirror>,
+    }
+
+    #[derive(serde::Serialize)]
+    struct RotationFieldMirror {
+        id: SuiAddress,
+        name: [u8; 1],
+        value: RotationStateMirror,
+    }
+
+    #[derive(serde::Serialize)]
+    struct ClockMirror {
+        id: SuiAddress,
+        timestamp_ms: u64,
+    }
+
+    const FEED_REGISTRY: SuiAddress = SuiAddress::new([0x31; 32]);
+    const FEED_PACKAGE: SuiAddress = SuiAddress::new([0x32; 32]);
+
+    /// Scripted chain: the registry's rotation-state field and the clock,
+    /// keyed by the ids `BlockSignerFeed` reads. A `Broken` variant makes
+    /// every read fail, so the retry path is reachable without a real RPC.
+    enum ChainMock {
+        Objects(BTreeMap<SuiAddress, Vec<u8>>),
+        Broken,
+    }
+
+    impl ChainMock {
+        fn rotation(authority: &Ed25519PrivateKey, prev: Option<(&Ed25519PrivateKey, u64)>, now_ms: u64) -> Self {
+            let mut objects = BTreeMap::new();
+            objects.insert(
+                podseq_sui::rotation::rotation_state_field_id(FEED_REGISTRY, FEED_PACKAGE),
+                bcs::to_bytes(&RotationFieldMirror {
+                    id: SuiAddress::new([0x41; 32]),
+                    name: [0x00],
+                    value: RotationStateMirror {
+                        authority: authority.public_key().derive_address(),
+                        prev: prev.map(|(key, until_ms)| PrevMirror {
+                            addr: key.public_key().derive_address(),
+                            until_ms,
+                        }),
+                        pending: None,
+                    },
+                })
+                .unwrap(),
+            );
+            objects.insert(
+                podseq_sui::deadline::SUI_CLOCK_ID,
+                bcs::to_bytes(&ClockMirror {
+                    id: SuiAddress::new([0; 32]),
+                    timestamp_ms: now_ms,
+                })
+                .unwrap(),
+            );
+            Self::Objects(objects)
+        }
+    }
+
+    impl InboxTransport for ChainMock {
+        fn object_contents<'a>(
+            &'a self,
+            id: &'a SuiAddress,
+        ) -> podseq_sui::inbox::InboxFuture<'a, Result<Vec<u8>, InboxError>> {
+            Box::pin(async move {
+                match self {
+                    Self::Objects(objects) => objects
+                        .get(id)
+                        .cloned()
+                        .ok_or_else(|| InboxError::NotFound(format!("no object {id}"))),
+                    Self::Broken => Err(InboxError::Rpc("injected transport failure".into())),
+                }
+            })
+        }
+
+        fn field_contents<'a>(
+            &'a self,
+            _table: &'a SuiAddress,
+            _key: u64,
+        ) -> podseq_sui::inbox::InboxFuture<'a, Result<Option<Vec<u8>>, InboxError>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    fn feed(transport: ChainMock) -> BlockSignerFeed<ChainMock> {
+        BlockSignerFeed::new(transport, FEED_PACKAGE, FEED_REGISTRY)
+    }
+
+    fn verifying_key(key: &Ed25519PrivateKey) -> sui_crypto::ed25519::Ed25519VerifyingKey {
+        sui_crypto::ed25519::Ed25519VerifyingKey::new(&key.public_key())
+            .expect("verifying key builds")
+    }
+
+    fn configured_bytes(key: &Ed25519PrivateKey) -> [u8; 32] {
+        key.public_key().into()
+    }
+
+    async fn anchored(
+        config_key: &Ed25519PrivateKey,
+        block: &podseq_core::Block,
+        signer_feed: Option<&BlockSignerFeed<ChainMock>>,
+    ) -> Result<()> {
+        verify_signature_anchored(
+            block,
+            &verifying_key(config_key),
+            configured_bytes(config_key),
+            signer_feed,
+        )
+        .await
+    }
+
+    fn signed_block(key: &Ed25519PrivateKey, carried: Option<[u8; 32]>) -> podseq_core::Block {
+        let signer = Ed25519BlockSigner::from_key(key.clone());
+        let header = Header {
+            height: 5,
+            parent_hash: [0; 32],
+            state_root: [0x44; 32],
+            timestamp: 10,
+            signer_pubkey: carried,
+        };
+        let signature = signer.sign_header(&header).expect("header signs");
+        podseq_core::Block {
+            header,
+            data: vec![1, 2, 3],
+            signature: Some(signature),
+        }
+    }
+
+    fn key(seed: u8) -> Ed25519PrivateKey {
+        Ed25519PrivateKey::new([seed; 32])
+    }
+
+    #[tokio::test]
+    async fn the_pinned_key_and_keyless_blocks_verify_without_a_feed() {
+        let operator = key(1);
+
+        anchored(
+            &operator,
+            &signed_block(&operator, Some(configured_bytes(&operator))),
+            None,
+        )
+        .await
+        .expect("the pinned key needs no chain read");
+        anchored(&operator, &signed_block(&operator, None), None)
+            .await
+            .expect("pre-carry blocks verify against the pin");
+    }
+
+    #[tokio::test]
+    async fn the_full_node_delegates_to_the_anchor_with_its_pin() {
+        let operator = key(1);
+        let metrics = gate_metrics();
+        let mut node = test_node(StubOps::new(), HEAD_HASH, 4, metrics);
+        node.sequencer_pubkey = Some(verifying_key(&operator));
+        node.configured_pubkey = configured_bytes(&operator);
+        node.signer_feed = None;
+
+        node.verify_signature(&signed_block(&operator, Some(configured_bytes(&operator))))
+            .await
+            .expect("the method verifies through the node's pin");
+    }
+
+    #[tokio::test]
+    async fn a_rotated_key_authorized_by_chain_state_verifies() {
+        let operator = key(1);
+        let rotated = key(2);
+        let chain = feed(ChainMock::rotation(&rotated, None, 1_000));
+
+        anchored(
+            &operator,
+            &signed_block(&rotated, Some(configured_bytes(&rotated))),
+            Some(&chain),
+        )
+        .await
+        .expect("the current authority's key verifies through the chain anchor");
+    }
+
+    #[tokio::test]
+    async fn the_previous_key_verifies_inside_its_grace_window() {
+        let operator = key(1);
+        let rotated = key(2);
+        let previous = key(3);
+        let chain = feed(ChainMock::rotation(
+            &rotated,
+            Some((&previous, 5_000)),
+            5_000,
+        ));
+
+        anchored(
+            &operator,
+            &signed_block(&previous, Some(configured_bytes(&previous))),
+            Some(&chain),
+        )
+        .await
+        .expect("the previous authority signs through the grace window's last ms");
+    }
+
+    #[tokio::test]
+    async fn the_previous_key_is_rejected_once_its_window_closes() {
+        let operator = key(1);
+        let rotated = key(2);
+        let previous = key(3);
+        let chain = feed(ChainMock::rotation(
+            &rotated,
+            Some((&previous, 5_000)),
+            5_001,
+        ));
+
+        let outcome = anchored(
+            &operator,
+            &signed_block(&previous, Some(configured_bytes(&previous))),
+            Some(&chain),
+        )
+        .await;
+        assert!(outcome.is_err(), "an expired grace window stops authorizing");
+    }
+
+    #[tokio::test]
+    async fn a_carried_key_the_chain_does_not_authorize_is_rejected() {
+        let operator = key(1);
+        let rotated = key(2);
+        let stranger = key(3);
+        let chain = feed(ChainMock::rotation(&rotated, None, 1_000));
+
+        let outcome = anchored(
+            &operator,
+            &signed_block(&stranger, Some(configured_bytes(&stranger))),
+            Some(&chain),
+        )
+        .await;
+        assert!(outcome.is_err(), "a key outside the authorized set is rejected");
+    }
+
+    #[tokio::test]
+    async fn a_carried_key_with_no_rotation_state_on_chain_is_rejected() {
+        let operator = key(1);
+        let rotated = key(2);
+        // A chain with no rotation state anywhere: every read is NotFound.
+        let chain = feed(ChainMock::Objects(BTreeMap::new()));
+
+        let outcome = anchored(
+            &operator,
+            &signed_block(&rotated, Some(configured_bytes(&rotated))),
+            Some(&chain),
+        )
+        .await;
+        assert!(outcome.is_err(), "nothing on chain anchors the key");
+    }
+
+    #[tokio::test]
+    async fn a_degraded_feed_read_fails_the_height_instead_of_trusting_the_key() {
+        let operator = key(1);
+        let rotated = key(2);
+        let chain = feed(ChainMock::Broken);
+
+        let outcome = anchored(
+            &operator,
+            &signed_block(&rotated, Some(configured_bytes(&rotated))),
+            Some(&chain),
+        )
+        .await;
+        assert!(outcome.is_err(), "a degraded read must not accept the key");
+    }
+
+    #[tokio::test]
+    async fn a_signature_that_fails_under_the_carried_key_is_rejected() {
+        let operator = key(1);
+        let rotated = key(2);
+        let other = key(3);
+        let chain = feed(ChainMock::rotation(&rotated, None, 1_000));
+
+        let mut block = signed_block(&other, Some(configured_bytes(&rotated)));
+        // The header names the rotated key; the signature is someone else's.
+        block.signature = signed_block(&other, Some(configured_bytes(&other))).signature;
+        let outcome = anchored(&operator, &block, Some(&chain)).await;
+        assert!(outcome.is_err(), "the carried key commits to the message");
+    }
+
+    #[tokio::test]
+    async fn a_pinned_key_that_the_chain_no_longer_names_still_verifies() {
+        let operator = key(1);
+        let rotated = key(2);
+        // The chain moved on (authority = rotated), but the operator's pin is
+        // the trust anchor for blocks still carrying that key — config is
+        // authoritative for its own key by design.
+        let chain = feed(ChainMock::rotation(&rotated, None, 1_000));
+
+        anchored(
+            &operator,
+            &signed_block(&operator, Some(configured_bytes(&operator))),
+            Some(&chain),
+        )
+        .await
+        .expect("the pin covers its own key");
+    }
+
+    #[test]
+    fn the_feed_builder_requires_the_package_id() {
+        let mut config = Config::parse_str("[reth]\njwt_path = \"jwt.hex\"\n").unwrap();
+        config.sui.registry_id = Some(FEED_REGISTRY.to_string());
+        assert!(build_signer_feed(&config, "not-an-address").is_none());
+        assert!(build_signer_feed(&config, &FEED_REGISTRY.to_string()).is_none());
+
+        config.sui.settlement_package_id = Some(FEED_PACKAGE.to_string());
+        assert!(build_signer_feed(&config, &FEED_REGISTRY.to_string()).is_some());
     }
 }
