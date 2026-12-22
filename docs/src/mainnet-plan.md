@@ -27,14 +27,15 @@ written note in this file.
       the bumped tree — the wave carries its own acceptance evidence.
 - [ ] 5 consecutive green scheduled e2e-full runs (funding, compose-up, DA leg,
       forced-inclusion drill, carrier drill, settle — the whole pipeline).
-      Count: 2. The 2026-12-18 run (50288921108) went red in the
+      Count: 3. The 2026-12-18 run (50288921108) went red in the
       walrus-funding phase (faucet drain window, triaged below) and reset
       the streak; the 2026-12-19 11:15 UTC run (50480612337 on `5906f5a`,
       46 min) came back green job-for-job — full-stack e2e included — and
       is the streak's first run; the 2026-12-20 run (50618864461 on the
-      same tip) is the second, green job-for-job. The 2026-12-15 scheduled
-      instance never fired (GitHub schedule drift); the 12-16 runs
-      bracketed it.
+      same tip) is the second, green job-for-job; the 2026-12-21 run
+      (50815502793 on `bbe27a6`, the rotation-drill tip) is the third,
+      green job-for-job. The 2026-12-15 scheduled instance never fired
+      (GitHub schedule drift); the 12-16 runs bracketed it.
 - [x] Walrus funding leaves the run's critical path: the funded key (a repo
       secret, so its balance carries across runs) tops up in the preflight to
       the combined budget (operator course + walrus targets, 16 SUI) and
@@ -60,7 +61,7 @@ written note in this file.
 - [ ] 14-day continuous testnet soak: sequencer + full node running
       uninterrupted; daily rotation drill; weekly halt/recovery drill; every
       incident post-mortemed in the session report. (Green scheduled-run
-      streak: 2 of 5 as of 2026-12-21 — reset by the 12-18 red, restarted by
+      streak: 3 of 5 as of 2026-12-22 — reset by the 12-18 red, restarted by
       the 12-19 green; schedule drift is under watch. The daily rotation
       drill landed in `816dd79` and is green in CI: a full-stack drill
       driving the watcher's claim → adopt → retire ladder live and
