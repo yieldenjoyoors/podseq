@@ -14,6 +14,7 @@ use tracing::{info, warn};
 use podseq_core::runtime::{RunnerTrait as _, Supervisor as _};
 
 use podseq::bridge;
+use podseq::block_signer;
 use podseq::config::{Config, P2pConfig as ConfigP2p};
 use podseq::full_node;
 use podseq::gas;
@@ -532,13 +533,21 @@ async fn start_sequencer(
     )
     .context("building force-inclusion inbox integration")?;
 
+    // The rotation watcher records every adopt in this shared cell; the
+    // block signer reads it per block, so a rotation swaps block signing
+    // with the settle/withdraw signers (K3: the header-carried signer key
+    // must follow the chain's authorized authority).
+    let adopted_key = podseq_sui::rotation::AdoptedKey::default();
     let block_signer = {
         let signer = podseq_core::Ed25519BlockSigner::from_suiprivkey_file(&signer_key_path)
             .context("loading signer key for block signing")?;
         info!(key = %signer_key_path.display(), "signer key loaded");
         info!(address = %signer.address(), "sequencer address (Sui, ed25519)");
         info!(pubkey = %signer.pub_key(), "sequencer pubkey (base64) => set this as signer.sequencer_pubkey on full nodes");
-        Arc::new(signer) as Arc<dyn podseq_core::BlockSigner>
+        Arc::new(block_signer::HotBlockSigner::new(
+            signer.key().clone(),
+            adopted_key.clone(),
+        )) as Arc<dyn podseq_core::BlockSigner>
     };
 
     let runner = runner::Runner::new(
@@ -559,9 +568,6 @@ async fn start_sequencer(
     // deliberately NON-FATAL. The spawned task owns its own config copy and may
     // persist Sui object IDs to the config file independently of the runner.
     let sui_bridge_signer = Arc::new(tokio::sync::OnceCell::new());
-    // The rotation watcher records every adopt here, so a relayer that comes
-    // up after a swap initializes on the rotated key, not the stale key file.
-    let adopted_key = podseq_sui::rotation::AdoptedKey::default();
     let bridge_handle = bridge::spawn(
         config.clone(),
         config_path.clone(),
