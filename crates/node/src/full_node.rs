@@ -2753,7 +2753,6 @@ mod block_gate_tests {
     // --- chain-anchored signer-key verification (K3) ---
 
     use std::collections::BTreeMap;
-    use sui_crypto::{Signer, Verifier};
     use sui_sdk_types::Address as SuiAddress;
 
     #[derive(serde::Serialize)]
@@ -2800,7 +2799,11 @@ mod block_gate_tests {
     }
 
     impl ChainMock {
-        fn rotation(authority: &Ed25519PrivateKey, prev: Option<(&Ed25519PrivateKey, u64)>, now_ms: u64) -> Self {
+        fn rotation(
+            authority: &Ed25519PrivateKey,
+            prev: Option<(&Ed25519PrivateKey, u64)>,
+            now_ms: u64,
+        ) -> Self {
             let mut objects = BTreeMap::new();
             objects.insert(
                 podseq_sui::rotation::rotation_state_field_id(FEED_REGISTRY, FEED_PACKAGE),
@@ -2985,7 +2988,10 @@ mod block_gate_tests {
             Some(&chain),
         )
         .await;
-        assert!(outcome.is_err(), "an expired grace window stops authorizing");
+        assert!(
+            outcome.is_err(),
+            "an expired grace window stops authorizing"
+        );
     }
 
     #[tokio::test]
@@ -3001,7 +3007,10 @@ mod block_gate_tests {
             Some(&chain),
         )
         .await;
-        assert!(outcome.is_err(), "a key outside the authorized set is rejected");
+        assert!(
+            outcome.is_err(),
+            "a key outside the authorized set is rejected"
+        );
     }
 
     #[tokio::test]

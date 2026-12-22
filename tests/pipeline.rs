@@ -54,7 +54,6 @@ impl BlockSigner for TestSigner {
     }
 
     fn signer_pubkey(&self) -> [u8; 32] {
-        use sui_crypto::Signer;
         self.key.public_key().into()
     }
 }

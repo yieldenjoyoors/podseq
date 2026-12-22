@@ -838,7 +838,9 @@ async fn run_rotation_drill_finish(
         }
         if stack.podseq_exited() {
             stack.dump_logs();
-            bail!("podseq container exited while waiting for the full node to sync through the swap");
+            bail!(
+                "podseq container exited while waiting for the full node to sync through the swap"
+            );
         }
         if Instant::now() >= sync_deadline {
             stack.dump_logs();

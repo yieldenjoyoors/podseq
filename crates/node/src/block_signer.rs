@@ -29,9 +29,7 @@ impl HotBlockSigner {
     /// The key that must sign the next block: the adopted key once a
     /// rotation lands, the file key before that.
     fn current_key(&self) -> Ed25519PrivateKey {
-        self.adopted
-            .get()
-            .unwrap_or_else(|| self.fallback.clone())
+        self.adopted.get().unwrap_or_else(|| self.fallback.clone())
     }
 }
 
@@ -48,7 +46,7 @@ impl BlockSigner for HotBlockSigner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sui_crypto::{Signer, Verifier};
+    use sui_crypto::Verifier;
     use sui_sdk_types::Ed25519PublicKey;
 
     fn key_from_seed(seed: u8) -> Ed25519PrivateKey {
