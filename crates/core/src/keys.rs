@@ -87,6 +87,13 @@ impl Ed25519BlockSigner {
         self.key.public_key()
     }
 
+    /// Borrows the signing key — the hot-swap path clones it into the
+    /// runner's swappable signer.
+    #[must_use]
+    pub fn key(&self) -> &Ed25519PrivateKey {
+        &self.key
+    }
+
     /// Returns the Sui address derived from the public key.
     #[must_use]
     pub fn address(&self) -> Address {

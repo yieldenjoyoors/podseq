@@ -323,6 +323,9 @@ async fn produce_block(
     metrics.blocks_built.inc();
 
     let mut block = payload_into_block(&built).context("converting payload to block")?;
+    // The header carries the signer key and the signature commits to it, so
+    // full nodes can verify against the chain-authorized signer set (K3).
+    block.header.signer_pubkey = Some(block_signer.signer_pubkey());
     block.signature = Some(block_signer.sign_header(&block.header)?);
 
     // Persist + mark pending so a crash before settlement triggers re-submission.
