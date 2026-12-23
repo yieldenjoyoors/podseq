@@ -19,6 +19,7 @@ pub mod faucet;
 pub mod loadgen;
 pub mod monitoring;
 pub mod run_budget;
+pub mod soak;
 pub mod walrus;
 
 /// Reth image tag pinned for reproducible CI runs.
