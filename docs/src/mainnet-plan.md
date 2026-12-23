@@ -27,15 +27,17 @@ written note in this file.
       the bumped tree — the wave carries its own acceptance evidence.
 - [ ] 5 consecutive green scheduled e2e-full runs (funding, compose-up, DA leg,
       forced-inclusion drill, carrier drill, settle — the whole pipeline).
-      Count: 3. The 2026-12-18 run (50288921108) went red in the
+      Count: 4. The 2026-12-18 run (50288921108) went red in the
       walrus-funding phase (faucet drain window, triaged below) and reset
       the streak; the 2026-12-19 11:15 UTC run (50480612337 on `5906f5a`,
       46 min) came back green job-for-job — full-stack e2e included — and
       is the streak's first run; the 2026-12-20 run (50618864461 on the
       same tip) is the second, green job-for-job; the 2026-12-21 run
       (50815502793 on `bbe27a6`, the rotation-drill tip) is the third,
-      green job-for-job. The 2026-12-15 scheduled instance never fired
-      (GitHub schedule drift); the 12-16 runs bracketed it.
+      green job-for-job; the 2026-12-22 run (51066444744 on `53afe62`,
+      the block-signer-carry tip) is the fourth, green job-for-job. The
+      2026-12-15 scheduled instance never fired (GitHub schedule drift);
+      the 12-16 runs bracketed it.
 - [x] Walrus funding leaves the run's critical path: the funded key (a repo
       secret, so its balance carries across runs) tops up in the preflight to
       the combined budget (operator course + walrus targets, 16 SUI) and
@@ -61,7 +63,7 @@ written note in this file.
 - [ ] 14-day continuous testnet soak: sequencer + full node running
       uninterrupted; daily rotation drill; weekly halt/recovery drill; every
       incident post-mortemed in the session report. (Green scheduled-run
-      streak: 3 of 5 as of 2026-12-22 — reset by the 12-18 red, restarted by
+      streak: 4 of 5 as of 2026-12-23 — reset by the 12-18 red, restarted by
       the 12-19 green; schedule drift is under watch. The daily rotation
       drill landed in `816dd79` and is green in CI: a full-stack drill
       driving the watcher's claim → adopt → retire ladder live and
@@ -69,6 +71,14 @@ written note in this file.
       runs exposed and drove three live fixes — the fieldless dynamic-field
       key derivation (`45b2fa4`), the one-byte Field BCS name (`f3f4578`),
       and the sponsor-gas reservation coverage (`816dd79`).)
+      Soak prep landed 2026-12-23: the drill library (`e2e/drills.rs`) is
+      shared between the e2e and the soak runner, the decision core
+      (`e2e/soak.rs`: journal, drill cadence, incident fold, day digests)
+      is unit-tested, and `e2e/bin/soak.rs` drives the stack with the
+      cadence above — runbook "Soaking" documents the procedure. The
+      continuous run itself waits on a long-lived docker host (Phase-2
+      operator infrastructure); until one exists the soak is designed and
+      unit-tested, not drilled.
 - [x] Runbook v1 in docs: deploy, monitor, rotate keys, halt, recover —
       written against the actual binaries and config surface, not plans.
       (`runbook.md`: daily health check, alert response matrix for all 13
