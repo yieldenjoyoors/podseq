@@ -14,6 +14,7 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 use sui_crypto::ed25519::Ed25519PrivateKey;
 
+pub mod drills;
 pub mod faucet;
 pub mod loadgen;
 pub mod monitoring;
