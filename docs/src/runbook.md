@@ -185,6 +185,38 @@ Blocks buffer for flush on size (`batch_size_bytes`) or age
 (`batch_flush_ms`, 120 s default), so short Walrus outages are absorbed, not
 fatal.
 
+### Soaking
+
+The soak runner drives the stack continuously for the Phase-1 soak: the
+rotation drill daily (K4), the halt/recovery drill weekly (K2), and a health
+pass on an interval, all journaled to an append-only file.
+
+```bash
+cargo build --release -p podseq-e2e --bin soak
+./target/release/soak --journal soak.jsonl --max-hours 336
+```
+
+Before starting: docker up, the funded Sui key in place (CI secret
+`SUI_SIGNER_KEY` or `docker/secrets/sui.key`), and the key refilled — the
+runner refuses to start under one run budget and otherwise leaves funding to
+the node's gas watcher and the operator.
+
+What it does, in order: brings the full stack up (sequencer, Walrus daemon,
+and the full node, whose Active verdict is required before the first pass);
+passes every `--interval-secs` (default 120) — the sequencer RPC must serve a
+growing height, settlement must advance on chain (two stalled passes are a
+failure; one is allowed for DA flush spacing), and the full-node verdict must
+stay Active; runs at most one due drill per pass, rotation before halt; prints
+the previous UTC day's digest at each rollover. A failed drill is re-run at
+the next check, not a soak abort.
+
+State lives in the journal only: restart the runner into the same cadence and
+incident view with no stored state of its own. Incidents are runs of
+consecutive failed passes; a passing pass closes one, and the exit code is
+the Phase-1 exit signal — zero only when no incident is open at shutdown.
+The final report (drill counts, health passes, incidents, span) is a fold
+over the journal, so it survives crashes of the runner itself.
+
 ### Evidence discipline
 
 Every operational action that touches the stack should leave an artifact:
@@ -200,5 +232,10 @@ evidence dir on pass **and** fail — copy the pattern for manual ops.
   run budget; loadgen at 23.3 included tps (p95 19.1 s); the rotation drill
   — staging, claim → adopt → retire, settlement under the swapped key, and
   the full node syncing through the swap from chain data alone.
+- **Designed and unit-tested, not yet drilled live:** the soak runner
+  (`e2e/bin/soak.rs`, [Soaking](#soaking)). Its decision core — the journal
+  fold, the drill cadence, the incident accounting — is unit-tested; the
+  drills it drives are the CI-validated ones. The continuous run itself
+  waits for a long-lived docker host.
 - **Designed and fuzzed, not yet drilled live:** mainnet-scale DA costs are
   modeled but not yet measured.
