@@ -175,8 +175,11 @@ pub fn faucet_requests_needed(sui_balance_mist: u64, targets: &FundingTargets) -
 /// paying — the exact zero-margin failure the 2026-12-08 scheduled run hit
 /// (630 s of grinding, exit 1, budget spent to the round). Unused slack
 /// costs nothing: the refill loop stops as soon as the balance reaches the
-/// target.
-pub const REFILL_SLACK_ROUNDS: u32 = 2;
+/// target. Sized for the observed windows: a run starting near 10 SUI needs
+/// ~14 rounds, and the 2026-12-23/24 runs saw windows eat 3+ consecutive
+/// rounds — two slack rounds left the floor unmet and died at the drill's
+/// staging transfer; six rides out a whole drain window.
+pub const REFILL_SLACK_ROUNDS: u32 = 6;
 
 /// The refill round budget: the theoretical minimum plus slack, applied only
 /// when there is a deficit at all (a funded wallet still refills in zero
