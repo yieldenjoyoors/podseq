@@ -602,13 +602,39 @@ pub async fn transfer_sui_from_operator(
     let signature = key
         .sign_transaction(&tx)
         .context("signing the transfer PTB")?;
-    rpc.execute_transaction_and_wait_for_checkpoint(
-        ExecuteTransactionRequest::new(tx.into()).with_signatures(vec![signature.into()]),
-        TX_WAIT,
-    )
-    .await
-    .with_context(|| format!("executing the operator transfer PTB {digest}"))?;
+    let response = rpc
+        .execute_transaction_and_wait_for_checkpoint(
+            ExecuteTransactionRequest::new(tx.into()).with_signatures(vec![signature.into()]),
+            TX_WAIT,
+        )
+        .await
+        .with_context(|| format!("executing the operator transfer PTB {digest}"))?;
+    // Checkpoint inclusion is not execution: the SDK helper returns Ok for a
+    // response that never carries a successful status, and a failed-or-phantom
+    // transfer otherwise reads as funded downstream (the 2026-12-23 scheduled
+    // run "funded" a staged key that never landed and the rotation drill
+    // burned its deadline on the empty key).
+    ensure_executed(response.into_inner(), &digest)?;
+    println!("e2e: transfer {digest} executed");
     Ok(())
+}
+
+/// Requires the response to carry a successful execution status. Inclusion in
+/// a checkpoint alone proves nothing: a failed execution lands in a checkpoint
+/// too, and a response without effects proves nothing at all.
+fn ensure_executed(
+    response: sui_rpc::proto::sui::rpc::v2::ExecuteTransactionResponse,
+    digest: &str,
+) -> Result<()> {
+    let status = response.transaction().effects().status();
+    if status.success() {
+        return Ok(());
+    }
+    let detail = status.error().description();
+    if detail.is_empty() {
+        bail!("transfer {digest} has no successful execution status");
+    }
+    bail!("transfer {digest} failed on chain: {detail}");
 }
 
 /// The SUI amount to swap for WAL: everything above the gas floor, capped at
@@ -897,6 +923,52 @@ pub async fn wait_for_daemon(url: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sui_rpc::proto::sui::rpc::v2::{
+        ExecuteTransactionResponse, ExecutionStatus, TransactionEffects,
+    };
+
+    fn response_with_success(success: bool, description: &str) -> ExecuteTransactionResponse {
+        let mut response = ExecuteTransactionResponse::default();
+        let mut tx = sui_rpc::proto::sui::rpc::v2::ExecutedTransaction::default();
+        let mut effects = TransactionEffects::default();
+        let mut status = ExecutionStatus::default();
+        status.success = Some(success);
+        if !description.is_empty() {
+            let mut error = sui_rpc::proto::sui::rpc::v2::ExecutionError::default();
+            error.description = Some(description.to_string());
+            status.error = Some(error);
+        }
+        effects.status = Some(status);
+        tx.effects = Some(effects);
+        response.transaction = Some(tx);
+        response
+    }
+
+    #[test]
+    fn ensure_executed_accepts_a_successful_transfer() {
+        let response = response_with_success(true, "");
+        ensure_executed(response, "DIGEST1").expect("success passes");
+    }
+
+    #[test]
+    fn ensure_executed_rejects_a_failed_transfer_with_its_digest() {
+        let response = response_with_success(false, "MoveAbort in command 0");
+        let err = ensure_executed(response, "DIGEST2").expect_err("failure is an error");
+        assert!(format!("{err:#}").contains("DIGEST2"), "names the digest");
+        assert!(
+            format!("{err:#}").contains("MoveAbort in command 0"),
+            "carries the status description"
+        );
+    }
+
+    #[test]
+    fn ensure_executed_rejects_an_effects_less_response_as_phantom() {
+        // A response without effects (a node that answers inclusion without
+        // execution data) must read as a failure, never as funded.
+        let response = ExecuteTransactionResponse::default();
+        let err = ensure_executed(response, "DIGEST3").expect_err("no effects is an error");
+        assert!(format!("{err:#}").contains("DIGEST3"), "names the digest");
+    }
 
     #[test]
     fn refill_failure_message_keeps_the_stderr_tail_short() {
