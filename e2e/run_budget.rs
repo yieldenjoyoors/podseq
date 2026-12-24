@@ -167,12 +167,12 @@ mod tests {
     fn rounds_are_deficit_ceiling_plus_slack() {
         // Drained: 24 SUI deficit (operator course + walrus targets + the
         // staged rotation key's funding + the sponsor-gas reserve) -> 24
-        // rounds + 2 slack.
-        assert_eq!(preflight_refill_rounds(0), 26);
-        // 2.5 SUI on a 24 SUI budget: 21.5 SUI deficit -> 22 + 2.
-        assert_eq!(preflight_refill_rounds(2_500_000_000), 24);
-        // One round short: 1 + 2.
-        assert_eq!(preflight_refill_rounds(23_900_000_000), 3);
+        // rounds + 6 slack.
+        assert_eq!(preflight_refill_rounds(0), 30);
+        // 2.5 SUI on a 24 SUI budget: 21.5 SUI deficit -> 22 + 6.
+        assert_eq!(preflight_refill_rounds(2_500_000_000), 28);
+        // One round short: 1 + 6.
+        assert_eq!(preflight_refill_rounds(23_900_000_000), 7);
     }
 
     #[test]
@@ -218,7 +218,7 @@ mod tests {
                 "--min-mist",
                 "24000000000",
                 "--max-rounds",
-                "24",
+                "28",
             ]
         );
     }
