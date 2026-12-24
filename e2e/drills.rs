@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, bail, Context, Result};
 use sui_crypto::ed25519::Ed25519PrivateKey;
 use sui_crypto::SuiSigner;
-use sui_sdk_types::Identifier;
+use sui_sdk_types::{Address, Identifier};
 use sui_transaction_builder::{Function, ObjectInput, TransactionBuilder};
 
 use crate::full_node_config_toml;
@@ -23,7 +23,7 @@ use crate::write_evidence;
 use crate::FullStack;
 use podseq_sui::inbox::SuiInboxTransport;
 use podseq_sui::rotation::{self, OpsCaps, Role, RotationTargets, RotationWatcher};
-use podseq_sui::settlement::{commitment_at, latest_height, table_uid};
+use podseq_sui::settlement::{commitment_at, latest_height, sui_balance, table_uid};
 
 /// Public Sui testnet the drills read and settle against.
 pub const SUI_RPC: &str = "https://fullnode.testnet.sui.io:443";
@@ -152,6 +152,7 @@ pub async fn run_rotation_drill_stage(
     .await
     .context("funding the staged rotation key")?;
     println!("e2e: staged rotation key {staged_addr} funded");
+    ensure_staged_funded(SUI_RPC, sui_key, staged_addr).await?;
 
     rotation::submit_request(
         SUI_RPC,
@@ -238,6 +239,13 @@ pub async fn run_rotation_drill_finish(
     .context("re-staging the rotation request")?;
     journal.push_str("rotation re-requested (timelock restarted at the on-chain minimum)\n");
     println!("e2e: rotation re-requested; waiting out the timelock for the watcher");
+    // The claim PTB burns the staged key's gas: a key whose staging transfer
+    // vanished mid-run wedges the ladder here for the whole deadline. Verify
+    // the funding on chain and heal it before the wait, not after.
+    ensure_staged_funded(SUI_RPC, sui_key, staged_addr)
+        .await
+        .context("verifying the staged rotation key funding")?;
+    journal.push_str("staged rotation key funding verified on chain\n");
 
     // The watcher polls every 30 s and executes one step per poll
     // (claim PTB → signer swap → retire PTB one quiet interval later), so
@@ -789,5 +797,84 @@ pub async fn wait_for_config_id(stack: &FullStack, section: &str, key: &str) -> 
             bail!("timeout waiting for {section}.{key} in config");
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
+// ---------- Staged-key funding (K4) ----------
+
+/// The missing top-up when `balance_mist` is under the staged-key funding
+/// floor, `None` when the key holds the full funding. The staged key pays the
+/// watcher's claim and retire PTBs, so anything short wedges the drill's
+/// whole deadline on a broke key.
+fn staged_funding_shortfall(balance_mist: u64) -> Option<u64> {
+    (run_budget::STAGED_KEY_FUNDING_MIST > balance_mist)
+        .then(|| run_budget::STAGED_KEY_FUNDING_MIST - balance_mist)
+}
+
+/// Tops the staged key up to the funding floor when its on-chain balance is
+/// short, then re-checks. A staging transfer can fail silently upstream; the
+/// drill must not spend its deadline discovering that through the watcher.
+async fn ensure_staged_funded(
+    rpc_url: &str,
+    operator_key: &Ed25519PrivateKey,
+    staged_addr: Address,
+) -> Result<()> {
+    let balance = sui_query_retrying(|| {
+        let owner = staged_addr.to_string();
+        async move {
+            sui_balance(rpc_url, &owner)
+                .await
+                .map_err(anyhow::Error::from)
+        }
+    })
+    .await
+    .context("reading the staged rotation key balance")?;
+    let Some(shortfall) = staged_funding_shortfall(balance) else {
+        return Ok(());
+    };
+    println!(
+        "e2e: staged rotation key {staged_addr} holds {balance} MIST, {} short; re-funding",
+        run_budget::STAGED_KEY_FUNDING_MIST - balance
+    );
+    walrus::transfer_sui_from_operator(rpc_url, operator_key, staged_addr, shortfall)
+        .await
+        .context("re-funding the staged rotation key")?;
+    let balance = sui_balance(rpc_url, &staged_addr.to_string())
+        .await
+        .map_err(anyhow::Error::from)
+        .context("re-reading the staged rotation key balance")?;
+    anyhow::ensure!(
+        staged_funding_shortfall(balance).is_none(),
+        "staged rotation key {staged_addr} still holds {balance} MIST after re-funding"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn staged_funding_shortfall_tops_up_to_the_full_funding() {
+        assert_eq!(
+            staged_funding_shortfall(0),
+            Some(run_budget::STAGED_KEY_FUNDING_MIST),
+            "an empty staged key needs the full funding"
+        );
+        assert_eq!(
+            staged_funding_shortfall(run_budget::STAGED_KEY_FUNDING_MIST),
+            None,
+            "a funded staged key needs nothing"
+        );
+        assert_eq!(
+            staged_funding_shortfall(run_budget::STAGED_KEY_FUNDING_MIST - 1),
+            Some(1),
+            "one MIST short is one MIST of shortfall"
+        );
+        assert_eq!(
+            staged_funding_shortfall(run_budget::STAGED_KEY_FUNDING_MIST + 1),
+            None,
+            "over-funded is fine"
+        );
     }
 }
