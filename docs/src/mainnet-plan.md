@@ -27,17 +27,27 @@ written note in this file.
       the bumped tree — the wave carries its own acceptance evidence.
 - [ ] 5 consecutive green scheduled e2e-full runs (funding, compose-up, DA leg,
       forced-inclusion drill, carrier drill, settle — the whole pipeline).
-      Count: 4. The 2026-12-18 run (50288921108) went red in the
-      walrus-funding phase (faucet drain window, triaged below) and reset
-      the streak; the 2026-12-19 11:15 UTC run (50480612337 on `5906f5a`,
-      46 min) came back green job-for-job — full-stack e2e included — and
-      is the streak's first run; the 2026-12-20 run (50618864461 on the
-      same tip) is the second, green job-for-job; the 2026-12-21 run
-      (50815502793 on `bbe27a6`, the rotation-drill tip) is the third,
-      green job-for-job; the 2026-12-22 run (51066444744 on `53afe62`,
-      the block-signer-carry tip) is the fourth, green job-for-job. The
-      2026-12-15 scheduled instance never fired (GitHub schedule drift);
-      the 12-16 runs bracketed it.
+      Count: 4, reset by the 2026-12-23 run (51337227282) going red in the
+      rotation drill: the staged rotation key printed "funded" but never held
+      funds on chain, and the watcher burned the drill deadline on claim
+      builds gas simulation rejected ("insufficient SUI balance ... required
+      budget 2000946"). Triage 2026-12-24: checkpoint balance-change scans
+      (validated against a self-submitted transfer of the same PTB shape)
+      show no transaction ever touched the staged address — the SDK's
+      execute_transaction_and_wait_for_checkpoint reports checkpoint
+      inclusion, not execution success, so a failed-or-phantom funding reads
+      as funded. Fix queued on `e2e/funding-verification`: the transfer
+      helper now requires a successful execution status, and both drill legs
+      verify the staged key's funding on chain and re-fund any shortfall
+      before waiting on the watcher. Earlier greens: 2026-12-19 (50480612337
+      on `5906f5a`), 12-20 (50618864461, same tip), 12-21 (50815502793 on
+      `bbe27a6`), 12-22 (51066444744 on `53afe62`) — all green job-for-job.
+      The 2026-12-15 scheduled instance never fired (GitHub schedule drift);
+      the 12-16 runs bracketed it. The 2026-12-23 01:29 push run
+      (51218868464) on the soak-prep tip is NOT a green full-stack run: its
+      run-level conclusion was green, but the continue-on-error full-stack
+      leg failed in the preflight — the faucet refill fell 1 SUI short of the
+      24 SUI floor after 17 rounds (operator at 9.94 SUI at run start).
 - [x] Walrus funding leaves the run's critical path: the funded key (a repo
       secret, so its balance carries across runs) tops up in the preflight to
       the combined budget (operator course + walrus targets, 16 SUI) and
@@ -62,9 +72,13 @@ written note in this file.
 
 - [ ] 14-day continuous testnet soak: sequencer + full node running
       uninterrupted; daily rotation drill; weekly halt/recovery drill; every
-      incident post-mortemed in the session report. (Green scheduled-run
-      streak: 4 of 5 as of 2026-12-23 — reset by the 12-18 red, restarted by
-      the 12-19 green; schedule drift is under watch. The daily rotation
+      incidents post-mortemed in the session report. (Green scheduled-run
+      streak: 4 of 5, reset 2026-12-23 by the rotation-drill red — phantom
+      staged-key funding, triaged 2026-12-24, fix queued on
+      `e2e/funding-verification`. The soak-prep tip `131b079` has no green
+      full-stack run yet: the 12-23 01:29 push run's full-stack leg failed
+      at preflight and the 12-54 scheduled run failed in the rotation
+      drill. The daily rotation
       drill landed in `816dd79` and is green in CI: a full-stack drill
       driving the watcher's claim → adopt → retire ladder live and
       requiring settlement to continue under the swapped key. Its first
