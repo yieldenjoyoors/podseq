@@ -205,11 +205,52 @@ pub fn keystore_json(key_bytes: &[u8; 32]) -> String {
     format!("[\"{encoded}\"]")
 }
 
+/// Domain separator prepended to every run-wallet derivation label, so a
+/// derivation input can never collide across versions or purposes.
+const RUN_KEY_DOMAIN: &[u8] = b"podseq-e2e/run-key/v1";
+
+/// The derivation label of the walrus daemon's main wallet.
+pub const WALRUS_WALLET_LABEL: &[u8] = b"walrus-daemon-wallet";
+
+/// The derivation label of the rotation drill's staged key.
+pub const STAGED_ROTATION_KEY_LABEL: &[u8] = b"staged-rotation-key";
+
+/// Derives a deterministic child scalar from the funded operator key under
+/// `label`.
+///
+/// RFC 8032 ed25519 signatures are deterministic in (key, message): the
+/// signature over the label is a secret-bound, label-separated 64-byte
+/// string. `Ed25519PrivateKey` exposes no raw-scalar accessor, so the
+/// signature is the extractable image of the secret here — blake2b256 over
+/// the domain separator, the label, and that signature is the child scalar.
+/// The child is as secret as the parent, re-derives identically every run
+/// (that stability is what lets the run wallets' balances carry across runs),
+/// and different labels never collide. Testnet/e2e-only custody.
+#[must_use]
+pub fn derive_run_wallet_scalar(operator: &Ed25519PrivateKey, label: &[u8]) -> [u8; 32] {
+    use sui_crypto::Signer;
+    let signature =
+        <Ed25519PrivateKey as Signer<sui_sdk_types::Ed25519Signature>>::try_sign(operator, label)
+            .expect("deterministic ed25519 signature over a fixed label");
+    let mut hasher = sui_sdk_types::hash::Hasher::new();
+    hasher.update(RUN_KEY_DOMAIN);
+    hasher.update(label);
+    hasher.update(signature.as_bytes());
+    hasher.finalize().into_inner()
+}
+
 /// Generates the daemon's main wallet into `workdir/walrus/sui_config/` and
 /// returns the keystore path with the wallet's Sui address.
-pub fn prepare_wallet(workdir: &Path) -> Result<(PathBuf, String)> {
-    let mut scalar = [0u8; 32];
-    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut scalar);
+///
+/// The wallet key is DERIVED from the run's funded operator key (deterministic
+/// child, see [`derive_run_wallet_scalar`]), so the wallet address is the same
+/// every run: its leftover SUI, its materialized gas coins, and its WAL
+/// balance all carry across runs instead of dying with the run's tempdir
+/// (the per-run random wallet cost the funded key a full 10 SUI target every
+/// run). This is e2e/testnet-only custody: the child is as secret as the
+/// parent, and neither ever holds mainnet value.
+pub fn prepare_wallet(workdir: &Path, operator: &Ed25519PrivateKey) -> Result<(PathBuf, String)> {
+    let scalar = derive_run_wallet_scalar(operator, WALRUS_WALLET_LABEL);
     let key = Ed25519PrivateKey::new(scalar);
     let address = key.public_key().derive_address().to_string();
 
@@ -561,6 +602,69 @@ pub fn append_sui_transfer(builder: &mut TransactionBuilder, recipient: Address,
     builder.transfer_objects(coins, to);
 }
 
+/// Appends the daemon gas-coin materialization to `builder`: `SplitCoins`
+/// from the Gas input splitting `self_coin_mists` values, followed by
+/// `TransferObjects` moving every split coin back to `recipient` (the wallet
+/// itself). The daemon's synchronous startup top-ups select COIN objects
+/// only (`select_coins`), gas payment consumes what it selects, and when the
+/// WAL target already carries over there is no swap to materialize them as a
+/// side effect — this PTB replaces that side effect.
+pub fn append_self_coin_materialization(
+    builder: &mut TransactionBuilder,
+    recipient: Address,
+    self_coin_mists: &[u64],
+) {
+    let amounts: Vec<_> = self_coin_mists.iter().map(|m| builder.pure(m)).collect();
+    let gas = builder.gas();
+    let coins = builder.split_coins(gas, amounts);
+    let to = builder.pure(&recipient);
+    builder.transfer_objects(coins, to);
+}
+
+/// Materializes the daemon's gas coins on the wallet behind `key`: builds,
+/// signs, and executes the self-coin split, waiting for checkpoint inclusion
+/// and requiring a successful execution status. Companion of
+/// [`swap_sui_for_wal`] for the runs whose WAL target needs no swap.
+///
+/// # Errors
+///
+/// Rpc/build/signature errors; an on-chain abort arrives as an execution
+/// error.
+pub async fn materialize_self_coins(
+    rpc_url: &str,
+    key: &Ed25519PrivateKey,
+    self_coin_mists: &[u64],
+) -> Result<()> {
+    let sender = key.public_key().derive_address();
+    let mut rpc = RpcClient::new(rpc_url)
+        .map_err(|e| anyhow::anyhow!("rpc client: {e}"))
+        .context("building the rpc client")?;
+    let mut builder = TransactionBuilder::new();
+    builder.set_sender(sender);
+    append_self_coin_materialization(&mut builder, sender, self_coin_mists);
+    let tx = builder
+        .build(&mut rpc)
+        .await
+        .context("building the coin materialization PTB")?;
+    let digest = tx.digest().to_string();
+    let signature = key
+        .sign_transaction(&tx)
+        .context("signing the coin materialization PTB")?;
+    let response = rpc
+        .execute_transaction_and_wait_for_checkpoint(
+            ExecuteTransactionRequest::new(tx.into()).with_signatures(vec![signature.into()]),
+            TX_WAIT,
+        )
+        .await
+        .with_context(|| format!("executing the coin materialization PTB {digest}"))?;
+    ensure_executed(response.into_inner(), &digest)?;
+    println!(
+        "e2e: materialized {} daemon gas coin(s) on the walrus wallet",
+        self_coin_mists.len()
+    );
+    Ok(())
+}
+
 /// Builds, signs, and executes a SUI transfer from the operator key to
 /// `recipient`, waiting for checkpoint inclusion. This is how the run moves
 /// the walrus wallet's funding from the persisted operator key without
@@ -640,12 +744,19 @@ fn ensure_executed(
     bail!("transfer {digest} failed on chain: {detail}");
 }
 
-/// The SUI amount to swap for WAL: everything above the gas floor, capped at
-/// the WAL target. `None` when the balance leaves nothing above the floor to
-/// swap.
-fn swap_amount(balance_mist: u64, targets: &FundingTargets) -> Option<u64> {
+/// The SUI amount to swap for WAL: the WAL deficit (target minus what the
+/// wallet already carries), capped at what the balance offers above the gas
+/// floor. `None` when there is nothing to swap — the WAL target already met
+/// (a reused deterministic wallet carries its WAL across runs; swapping again
+/// would strand surplus WAL the daemon's 1 WAL refill never drains) or a
+/// balance too drained to swap from.
+fn swap_amount(balance_mist: u64, current_wal_frost: u64, targets: &FundingTargets) -> Option<u64> {
+    let wal_deficit = targets.wal_target_frost.saturating_sub(current_wal_frost);
+    if wal_deficit == 0 {
+        return None;
+    }
     let available = balance_mist.saturating_sub(targets.sui_floor_mist);
-    let swap = available.min(targets.wal_target_frost);
+    let swap = available.min(wal_deficit);
     (swap > 0).then_some(swap)
 }
 
@@ -700,12 +811,26 @@ pub async fn fund_wallet(
         keystore_path,
         &wallet_address.parse().context("parsing wallet address")?,
     )?;
-    let swap = swap_amount(balance, &targets)
-        .context("balance leaves nothing above the gas floor to swap for WAL")?;
     let self_coins = vec![targets.materialized_coin_mist; targets.materialized_coins as usize];
-    swap_sui_for_wal(rpc_url, &key, swap, &self_coins)
+    let wal_before = wal_balance(rpc_url, wallet_address)
         .await
-        .context("swapping SUI for WAL")?;
+        .context("checking the walrus wallet WAL balance")?;
+    let wal_deficit = targets.wal_target_frost.saturating_sub(wal_before);
+    if wal_deficit == 0 {
+        // The WAL target carries over from previous runs on the
+        // deterministic wallet — but the daemon's startup top-ups still need
+        // gas COINS, which the swap would have materialized as a side
+        // effect. Split fresh self-coins instead.
+        materialize_self_coins(rpc_url, &key, &self_coins)
+            .await
+            .context("materializing the daemon gas coins")?;
+    } else {
+        let swap = swap_amount(balance, wal_before, &targets)
+            .context("balance leaves nothing above the gas floor to swap for WAL")?;
+        swap_sui_for_wal(rpc_url, &key, swap, &self_coins)
+            .await
+            .context("swapping SUI for WAL")?;
+    }
     // Report the post-swap WAL balance: the 2026-12-11 run swapped 2 WAL and
     // the store leg still failed, and the harness log had no line saying the
     // WAL was ever there — diagnosing it took on-chain probes.
@@ -973,6 +1098,83 @@ mod tests {
         assert!(format!("{err:#}").contains("DIGEST3"), "names the digest");
     }
 
+    fn test_operator() -> Ed25519PrivateKey {
+        Ed25519PrivateKey::new([0x42; 32])
+    }
+
+    #[test]
+    fn derived_run_scalars_are_stable_and_label_separated() {
+        let operator = test_operator();
+        // Same operator + label re-derives identically — that stability is
+        // what makes the run wallets' balances carry across runs instead of
+        // dying with each run's tempdir.
+        let first = derive_run_wallet_scalar(&operator, WALRUS_WALLET_LABEL);
+        let second = derive_run_wallet_scalar(&operator, WALRUS_WALLET_LABEL);
+        assert_eq!(first, second, "the derivation is deterministic");
+
+        // Different labels land on different keys, so the walrus wallet and
+        // the staged rotation key never share a secret.
+        let staged = derive_run_wallet_scalar(&operator, STAGED_ROTATION_KEY_LABEL);
+        assert_ne!(first, staged, "labels separate the derived keys");
+
+        // The child is not the parent: its address differs from the
+        // operator's.
+        let child_address = Ed25519PrivateKey::new(first).public_key().derive_address();
+        assert_ne!(
+            operator.public_key().derive_address(),
+            child_address,
+            "child is not the parent"
+        );
+    }
+
+    #[test]
+    fn derived_run_scalars_separate_even_an_empty_label() {
+        let operator = test_operator();
+        let empty = derive_run_wallet_scalar(&operator, b"");
+        let named = derive_run_wallet_scalar(&operator, WALRUS_WALLET_LABEL);
+        assert_ne!(empty, named, "the domain separator separates labels");
+    }
+
+    #[test]
+    fn prepare_wallet_derives_the_same_wallet_from_the_same_operator() {
+        let operator = test_operator();
+        let a = tempfile::tempdir().expect("tempdir");
+        let b = tempfile::tempdir().expect("tempdir");
+        let (keystore_a, address_a) = prepare_wallet(a.path(), &operator).expect("wallet a");
+        let (keystore_b, address_b) = prepare_wallet(b.path(), &operator).expect("wallet b");
+        assert_eq!(address_a, address_b, "the wallet address is stable");
+        // Both keystores parse back to the same address.
+        for keystore in [&keystore_a, &keystore_b] {
+            let raw = std::fs::read_to_string(keystore).expect("keystore written");
+            let parsed: Vec<String> = serde_json::from_str(&raw).expect("valid JSON array");
+            let key = podseq_sui::parse_signer_key(&parsed[0]).expect("parses as flag+key");
+            assert_eq!(
+                key.public_key().derive_address().to_string(),
+                address_a,
+                "the written keystore derives the returned address"
+            );
+        }
+    }
+
+    #[test]
+    fn prepare_wallet_and_the_staged_label_derive_different_addresses() {
+        // The staged rotation key's label must not collide with the walrus
+        // wallet's: two wallets derived from one operator hold separate
+        // secrets (and separate on-chain balances).
+        let operator = test_operator();
+        let workdir = tempfile::tempdir().expect("tempdir");
+        let (_, wallet_address) = prepare_wallet(workdir.path(), &operator).expect("wallet");
+        let staged = Ed25519PrivateKey::new(derive_run_wallet_scalar(
+            &operator,
+            STAGED_ROTATION_KEY_LABEL,
+        ));
+        assert_ne!(
+            wallet_address,
+            staged.public_key().derive_address().to_string(),
+            "wallet and staged key derive different addresses"
+        );
+    }
+
     #[test]
     fn refill_failure_message_keeps_the_stderr_tail_short() {
         // The phase-error annotation truncates silently mid-line when the
@@ -1198,6 +1400,71 @@ mod tests {
     }
 
     #[test]
+    fn materialization_ptb_splits_self_coins_to_the_sender() {
+        // A reused deterministic wallet carries no WAL deficit on most runs,
+        // so the swap (which materialized the daemon's gas coins as a side
+        // effect) never runs — this PTB keeps the daemon's two startup
+        // top-ups spendable with freshly split self-coins instead.
+        let sender = Address::new([0x21; 32]);
+
+        let mut builder = TransactionBuilder::new();
+        builder.set_sender(sender);
+        builder.add_gas_objects(vec![sui_transaction_builder::ObjectInput::owned(
+            Address::new([0x22; 32]),
+            1,
+            sui_sdk_types::Digest::new([0x23; 32]),
+        )]);
+        builder.set_gas_budget(50_000_000);
+        builder.set_gas_price(1_000);
+        append_self_coin_materialization(&mut builder, sender, &[3_000_000_000, 3_000_000_000]);
+
+        let tx = builder.try_build().expect("offline build");
+        assert_eq!(tx.sender, sender);
+
+        let sui_sdk_types::ProgrammableTransaction { commands, .. } = match &tx.kind {
+            sui_sdk_types::TransactionKind::ProgrammableTransaction(p) => p,
+            other => panic!("expected a programmable transaction, got {other:?}"),
+        };
+        assert_eq!(commands.len(), 2, "SplitCoins + TransferObjects");
+
+        let sui_sdk_types::SplitCoins { coin, amounts } = match &commands[0] {
+            sui_sdk_types::Command::SplitCoins(c) => c,
+            other => panic!("expected SplitCoins first, got {other:?}"),
+        };
+        assert_eq!(*coin, sui_sdk_types::Argument::Gas);
+        // The builder dedupes identical pure values into one input — the
+        // production call splits two equal-value coins, and SplitCoins takes
+        // the amounts list positionally, so [Input(0), Input(0)] is two coins
+        // of the same value, exactly what the daemon's top-ups need.
+        assert_eq!(
+            amounts,
+            &[
+                sui_sdk_types::Argument::Input(0),
+                sui_sdk_types::Argument::Input(0)
+            ],
+            "one amount entry per materialized coin (deduped inputs for equal values)"
+        );
+
+        let transfer = match &commands[1] {
+            sui_sdk_types::Command::TransferObjects(t) => t,
+            other => panic!("expected TransferObjects second, got {other:?}"),
+        };
+        assert_eq!(
+            transfer.objects,
+            &[
+                sui_sdk_types::Argument::NestedResult(0, 0),
+                sui_sdk_types::Argument::NestedResult(0, 1)
+            ],
+            "the transfer moves every split coin"
+        );
+        assert_eq!(
+            transfer.address,
+            sui_sdk_types::Argument::Input(1),
+            "the coins return to the sender (the deduped amounts occupy one input)"
+        );
+    }
+
+    #[test]
     fn swap_ptb_splits_balance_gas_and_exchanges_for_wal() {
         let sender = Address::new([0x07; 32]);
 
@@ -1388,7 +1655,8 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("podseq-e2e-walletcfg-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
-        let (keystore, address) = prepare_wallet(&root).expect("wallet generated");
+        let (keystore, address) =
+            prepare_wallet(&root, &test_operator()).expect("wallet generated");
 
         let config = std::fs::read_to_string(walrus_dir(&root).join("sui_config/client.yaml"))
             .expect("wallet config written");
@@ -1459,25 +1727,39 @@ mod tests {
     }
 
     #[test]
-    fn swap_amount_caps_at_the_wal_target_and_refuses_a_drained_balance() {
+    fn swap_amount_swaps_only_the_wal_deficit_and_refuses_a_drained_balance() {
         let targets = FundingTargets::defaults();
-        // Fully funded: swap the WAL target, keep the gas floor.
+        // Fresh wallet (no WAL yet): swap the WAL target, keep the gas floor.
         assert_eq!(
-            swap_amount(total_target_mist(&targets), &targets),
+            swap_amount(total_target_mist(&targets), 0, &targets),
             Some(3_000_000_000)
         );
-        // Partially funded: swap what exists above the floor.
+        // A reused deterministic wallet carrying its WAL from previous runs
+        // swaps only the store spend, not another full target — the surplus
+        // would strand in WAL the daemon's 1 WAL refill can never drain.
         assert_eq!(
-            swap_amount(total_target_mist(&targets) + 500_000_000, &targets),
-            Some(3_000_000_000)
+            swap_amount(total_target_mist(&targets), 2_900_000_000, &targets),
+            Some(100_000_000)
+        );
+        // WAL target already met: nothing to swap (the caller then only
+        // materializes the daemon's gas coins).
+        assert_eq!(
+            swap_amount(total_target_mist(&targets), 3_000_000_000, &targets),
+            None
         );
         assert_eq!(
-            swap_amount(targets.sui_floor_mist + 500_000_000, &targets),
+            swap_amount(total_target_mist(&targets), 3_500_000_000, &targets),
+            None,
+            "over-funded WAL needs no swap either"
+        );
+        // Partially funded balance caps the swap at what exists above the floor.
+        assert_eq!(
+            swap_amount(targets.sui_floor_mist + 500_000_000, 0, &targets),
             Some(500_000_000)
         );
         // At or below the gas floor: nothing to swap.
-        assert_eq!(swap_amount(targets.sui_floor_mist, &targets), None);
-        assert_eq!(swap_amount(0, &targets), None);
+        assert_eq!(swap_amount(targets.sui_floor_mist, 0, &targets), None);
+        assert_eq!(swap_amount(0, 0, &targets), None);
     }
 
     #[test]
@@ -1565,7 +1847,8 @@ mod tests {
     #[test]
     fn prepare_wallet_writes_a_parseable_keystore() {
         let workdir = tempfile::tempdir().expect("tempdir");
-        let (keystore, address) = prepare_wallet(workdir.path()).expect("wallet generated");
+        let (keystore, address) =
+            prepare_wallet(workdir.path(), &test_operator()).expect("wallet generated");
         let raw = std::fs::read_to_string(&keystore).expect("keystore written");
         let parsed: Vec<String> = serde_json::from_str(&raw).expect("valid JSON array");
         let key = podseq_sui::parse_signer_key(&parsed[0]).expect("parses as flag+key");
@@ -1750,7 +2033,9 @@ mod live {
     #[ignore]
     async fn fund_wallet_funds_a_fresh_wallet() {
         let workdir = tempfile::tempdir().expect("tempdir");
-        let (keystore, address) = prepare_wallet(workdir.path()).expect("wallet generated");
+        let operator = Ed25519PrivateKey::new([0x42; 32]);
+        let (keystore, address) =
+            prepare_wallet(workdir.path(), &operator).expect("wallet generated");
         let rpc = "https://fullnode.testnet.sui.io:443";
         fund_wallet(&address, &keystore, rpc, TESTNET_FAUCET, None, None)
             .await
