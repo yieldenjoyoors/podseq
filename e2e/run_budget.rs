@@ -32,7 +32,10 @@ pub const DEPLOY_BUDGET_MIST: u64 = 1_254_862_400;
 /// settle (the settlement signer adopts it for the rest of the run): at the
 /// measured per-settle cost a 2 SUI balance carries hours of settling. A
 /// fixed transfer, so unlike the course budgets this term needs no margin —
-/// it rides the combined budget exactly.
+/// it rides the combined budget exactly. Since the staged key became a
+/// deterministic child of the funded key, this is the FIRST-run worst case:
+/// the drill funds only the measured shortfall, and the unspent balance
+/// carries across runs instead of dying with the run's tempdir.
 pub const STAGED_KEY_FUNDING_MIST: u64 = 2_000_000_000;
 
 /// Per-settle cost (settle + state-root anchor), live bench 2026-11-19.
@@ -87,7 +90,12 @@ const SPONSOR_RESERVE_MIST: u64 = 6_000_000_000;
 /// run died in the walrus-funding phase when a faucet drain window left a
 /// fresh wallet 7 of 10 SUI short after 12 rounds. The key is a repo secret,
 /// so its unspent balance carries across runs and the preflight tops up only
-/// the previous run's real spend.
+/// the previous run's real spend. Both child wallets are deterministic
+/// derivations of this key now (see `walrus::derive_run_wallet_scalar`), so
+/// their SUI, WAL, and coin balances also carry: the combined budget is the
+/// FIRST-run worst case, and the steady-state drain per run is the course
+/// plus the real child-wallet deficits (a fraction of the former ~12 SUI
+/// per-run giveaway to wallets that died with their tempdirs).
 #[must_use]
 pub fn combined_run_budget_mist() -> u64 {
     operator_run_budget_mist()

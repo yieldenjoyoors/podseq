@@ -447,11 +447,22 @@ impl FullStack {
         let relayer_key_path = secrets_dir.join("relayer.key");
         std::fs::write(&relayer_key_path, hex::encode(relayer_signer.to_bytes().0))?;
 
-        // Staged rotation key: a fresh ed25519 scalar the watcher claims at
-        // the drill's re-requested timelock. Written in suiprivkey form —
-        // `podseq_core::parse_signer_key` reads the same formats a real
-        // deployment's `sui.rotation_key_path` holds.
-        let staged_key = Ed25519PrivateKey::generate(rand::rngs::OsRng);
+        // Staged rotation key: the deterministic child of the funded operator
+        // key under the drill's label (see `walrus::derive_run_wallet_scalar`).
+        // A fresh random key every run sent its 2 SUI funding to the tempdir
+        // grave every run; the derived key re-derives identically, so its
+        // balance carries across runs and the drill's funding leg only tops
+        // up the real spend. Each run still deploys a FRESH settlement
+        // package, so the only cross-run state the address carries is its
+        // balance. Written in suiprivkey form — `podseq_core::parse_signer_key`
+        // reads the same formats a real deployment's `sui.rotation_key_path`
+        // holds.
+        let operator_key = podseq_sui::parse_signer_key(&sui_key)
+            .map_err(|e| anyhow::anyhow!("parsing the funded Sui key: {e}"))?;
+        let staged_key = Ed25519PrivateKey::new(walrus::derive_run_wallet_scalar(
+            &operator_key,
+            walrus::STAGED_ROTATION_KEY_LABEL,
+        ));
         let staged_key_path = secrets_dir.join("staged.key");
         std::fs::write(
             &staged_key_path,
@@ -502,7 +513,7 @@ l2_carrier_key_path = "/secrets/relayer.key"
         // config before the compose file references them.
         let mut phases: Vec<PhaseRecord> = Vec::new();
         let timer = PhaseTimer::start("walrus-wallet-prep");
-        let wallet = walrus::prepare_wallet(&workdir);
+        let wallet = walrus::prepare_wallet(&workdir, &operator_key);
         phases.push(timer.finish());
         let (walrus_keystore, walrus_address) = early_failure(&project, &phases, wallet)
             .context("generating the walrus daemon wallet")?;

@@ -143,16 +143,12 @@ pub async fn run_rotation_drill_stage(
         "chain not in the pre-rotation state before staging: settler {settler:?} vault {vault:?}"
     );
 
-    walrus::transfer_sui_from_operator(
-        SUI_RPC,
-        sui_key,
-        staged_addr,
-        run_budget::STAGED_KEY_FUNDING_MIST,
-    )
-    .await
-    .context("funding the staged rotation key")?;
-    println!("e2e: staged rotation key {staged_addr} funded");
+    // Deficit-based funding, retried through same-sender races: the staged
+    // key is a deterministic child now, so its balance carries across runs
+    // and this usually transfers nothing at all. The transfer itself is
+    // verified on chain before the drill proceeds (see ensure_staged_funded).
     ensure_staged_funded(SUI_RPC, sui_key, staged_addr).await?;
+    println!("e2e: staged rotation key {staged_addr} funded");
 
     rotation::submit_request(
         SUI_RPC,
@@ -812,42 +808,50 @@ fn staged_funding_shortfall(balance_mist: u64) -> Option<u64> {
 }
 
 /// Tops the staged key up to the funding floor when its on-chain balance is
-/// short, then re-checks. A staging transfer can fail silently upstream; the
-/// drill must not spend its deadline discovering that through the watcher.
+/// short, retrying through transient failures. A transfer from the operator
+/// key races the sequencer's own settle txs on the address-balance ledger:
+/// Sui rejects one of two concurrent same-sender withdrawals with
+/// `InsufficientFundsForWithdraw` (the address-balance gas error behind the
+/// 2026-05 mainnet halts) and the node settles every ~2 s with the same key —
+/// so the funding must verify-then-retry, never abort on the first race, and
+/// the drill must not burn its deadline discovering a missing transfer
+/// through the watcher (the 2026-12-24 scheduled run died exactly there).
 async fn ensure_staged_funded(
     rpc_url: &str,
     operator_key: &Ed25519PrivateKey,
     staged_addr: Address,
 ) -> Result<()> {
-    let balance = sui_query_retrying(|| {
-        let owner = staged_addr.to_string();
-        async move {
-            sui_balance(rpc_url, &owner)
-                .await
-                .map_err(anyhow::Error::from)
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let mut backoff = Duration::from_secs(2);
+    loop {
+        let balance = sui_query_retrying(|| {
+            let owner = staged_addr.to_string();
+            async move {
+                sui_balance(rpc_url, &owner)
+                    .await
+                    .map_err(anyhow::Error::from)
+            }
+        })
+        .await
+        .context("reading the staged rotation key balance")?;
+        let Some(shortfall) = staged_funding_shortfall(balance) else {
+            return Ok(());
+        };
+        println!(
+            "e2e: staged rotation key {staged_addr} holds {balance} MIST, {shortfall} short; funding"
+        );
+        match walrus::transfer_sui_from_operator(rpc_url, operator_key, staged_addr, shortfall)
+            .await
+        {
+            Ok(()) => {}
+            Err(e) if Instant::now() < deadline => {
+                eprintln!("e2e: staged rotation key funding retrying: {e:#}");
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(Duration::from_secs(10));
+            }
+            Err(e) => return Err(e).context("funding the staged rotation key"),
         }
-    })
-    .await
-    .context("reading the staged rotation key balance")?;
-    let Some(shortfall) = staged_funding_shortfall(balance) else {
-        return Ok(());
-    };
-    println!(
-        "e2e: staged rotation key {staged_addr} holds {balance} MIST, {} short; re-funding",
-        run_budget::STAGED_KEY_FUNDING_MIST - balance
-    );
-    walrus::transfer_sui_from_operator(rpc_url, operator_key, staged_addr, shortfall)
-        .await
-        .context("re-funding the staged rotation key")?;
-    let balance = sui_balance(rpc_url, &staged_addr.to_string())
-        .await
-        .map_err(anyhow::Error::from)
-        .context("re-reading the staged rotation key balance")?;
-    anyhow::ensure!(
-        staged_funding_shortfall(balance).is_none(),
-        "staged rotation key {staged_addr} still holds {balance} MIST after re-funding"
-    );
-    Ok(())
+    }
 }
 
 #[cfg(test)]
