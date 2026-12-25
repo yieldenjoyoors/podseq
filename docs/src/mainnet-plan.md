@@ -27,21 +27,30 @@ written note in this file.
       the bumped tree — the wave carries its own acceptance evidence.
 - [ ] 5 consecutive green scheduled e2e-full runs (funding, compose-up, DA leg,
       forced-inclusion drill, carrier drill, settle — the whole pipeline).
-      Count: 4, reset by the 2026-12-23 run (51337227282) going red in the
-      rotation drill: the staged rotation key printed "funded" but never held
-      funds on chain, and the watcher burned the drill deadline on claim
-      builds gas simulation rejected ("insufficient SUI balance ... required
-      budget 2000946"). Triage 2026-12-24: checkpoint balance-change scans
-      (validated against a self-submitted transfer of the same PTB shape)
-      show no transaction ever touched the staged address — the SDK's
-      execute_transaction_and_wait_for_checkpoint reports checkpoint
-      inclusion, not execution success, so a failed-or-phantom funding reads
-      as funded. Fix queued on `e2e/funding-verification`: the transfer
-      helper now requires a successful execution status, and both drill legs
-      verify the staged key's funding on chain and re-fund any shortfall
-      before waiting on the watcher. Earlier greens: 2026-12-19 (50480612337
-      on `5906f5a`), 12-20 (50618864461, same tip), 12-21 (50815502793 on
-      `bbe27a6`), 12-22 (51066444744 on `53afe62`) — all green job-for-job.
+      Count: 0, reset by the 2026-12-24 scheduled run (51589897968 on
+      `d3b4056`): the rotation drill's staged-key funding transfer raced the
+      sequencer's own settle txs on Sui's address-balance ledger — same-sender
+      reservations stack (the 12-24 02:11 push run 51489216989 shows the
+      validator-side shape: "Invalid withdraw reservation ... requires
+      18.35 SUI but only 18.34 available", non-retriable; the 12:58 scheduled
+      run landed the same race as the post-execution
+      `InsufficientFundsForWithdraw` abort, which `ensure_executed` surfaced
+      honestly instead of a phantom "funded"). Fix queued on
+      `e2e/deterministic-run-wallets` (2026-12-25): the run wallets (walrus
+      daemon wallet, staged rotation key) become deterministic derivations of
+      the funded key so their SUI/WAL/coin balances carry across runs instead
+      of a ~12 SUI per-run giveaway to tempdir-bound wallets, and the staged
+      funding turns verify-then-retry (deficit-based, backs off through the
+      reservation races, deadline-bounded) instead of aborting on the first
+      failed transfer. Green on the tip before this reset: the 12-24 03:19
+      push run 51499250405 (`d3b4056`) passed the full-stack leg end to end
+      (the funding-verification + refill-slack fixes working as designed); its
+      run-level failure was the docker-build job hitting a GitHub 403 flake
+      cloning the sui-rust-sdk git dependency inside the container —
+      environmental, the same tip builds fine in every other run. Earlier
+      greens: 2026-12-19 (50480612337 on `5906f5a`), 12-20 (50618864461, same
+      tip), 12-21 (50815502793 on `bbe27a6`), 12-22 (51066444744 on
+      `53afe62`) — all green job-for-job.
       The 2026-12-15 scheduled instance never fired (GitHub schedule drift);
       the 12-16 runs bracketed it. The 2026-12-23 01:29 push run
       (51218868464) on the soak-prep tip is NOT a green full-stack run: its
@@ -73,11 +82,11 @@ written note in this file.
 - [ ] 14-day continuous testnet soak: sequencer + full node running
       uninterrupted; daily rotation drill; weekly halt/recovery drill; every
       incidents post-mortemed in the session report. (Green scheduled-run
-      streak: 4 of 5, reset 2026-12-23 by the rotation-drill red — phantom
-      staged-key funding, triaged 2026-12-24, fix queued on
-      `e2e/funding-verification`. The soak-prep tip `131b079` has no green
-      full-stack run yet: the 12-23 01:29 push run's full-stack leg failed
-      at preflight and the 12-54 scheduled run failed in the rotation
+      streak: 0 of 5, reset 2026-12-24 by the rotation drill's staged-key
+      funding race — same-sender address-balance reservations, fix queued on
+      `e2e/deterministic-run-wallets`. The soak-prep tip `131b079` has no
+      green full-stack run yet: the 12-23 01:29 push run's full-stack leg
+      failed at preflight and the 12-23 scheduled run failed in the rotation
       drill. The daily rotation
       drill landed in `816dd79` and is green in CI: a full-stack drill
       driving the watcher's claim → adopt → retire ladder live and
