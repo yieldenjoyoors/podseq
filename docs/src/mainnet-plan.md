@@ -27,7 +27,10 @@ written note in this file.
       the bumped tree — the wave carries its own acceptance evidence.
 - [ ] 5 consecutive green scheduled e2e-full runs (funding, compose-up, DA leg,
       forced-inclusion drill, carrier drill, settle — the whole pipeline).
-      Count: 0, reset by the 2026-12-24 scheduled run (51589897968 on
+      Count: 1 of 5 — the 2026-12-25 12:51 UTC scheduled run (51787917826 on
+      `25cf84a`) passed job-for-job including the full-stack leg: the
+      run-wallet fix working as designed, the first green on the reset tip.
+      Reset by the 2026-12-24 scheduled run (51589897968 on
       `d3b4056`): the rotation drill's staged-key funding transfer raced the
       sequencer's own settle txs on Sui's address-balance ledger — same-sender
       reservations stack (the 12-24 02:11 push run 51489216989 shows the
@@ -82,9 +85,11 @@ written note in this file.
 - [ ] 14-day continuous testnet soak: sequencer + full node running
       uninterrupted; daily rotation drill; weekly halt/recovery drill; every
       incidents post-mortemed in the session report. (Green scheduled-run
-      streak: 0 of 5, reset 2026-12-24 by the rotation drill's staged-key
-      funding race — same-sender address-balance reservations, fix queued on
-      `e2e/deterministic-run-wallets`. The soak-prep tip `131b079` has no
+      streak: 1 of 5 — the 2026-12-25 scheduled run 51787917826 is the first
+      green on the fixed tip. The reset came from the rotation drill's
+      staged-key funding race (same-sender address-balance reservations,
+      2026-12-24); the fix landed on main as `561bca4`/`6477632`/`25cf84a`
+      (deterministic run wallets, deficit-based funding). The soak-prep tip `131b079` has no
       green full-stack run yet: the 12-23 01:29 push run's full-stack leg
       failed at preflight and the 12-23 scheduled run failed in the rotation
       drill. The daily rotation
@@ -149,6 +154,15 @@ written note in this file.
       custody handoff.
 - [ ] Walrus mainnet storage: client config against mainnet nodes, blob
       lifecycle + cost model documented.
+      Started 2026-12-26: `docs/src/walrus-mainnet.md` documents the mainnet
+      client config (canonical system/staking objects, RPC), the write-path
+      gap (no public mainnet publisher; the sequencer self-hosts an
+      authenticated publisher), blob lifecycle on 14-day epochs, and the cost
+      model at live epoch-46 prices (per-blob metadata dominates small
+      batches; batch size and retention are the levers; the age flush is a
+      correctness bound, not a cost knob). The item stays open until the
+      config is exercised against mainnet nodes in the Phase-2 deploy
+      rehearsal.
 - [ ] Operator infrastructure: production hosts, key custody per the K4
       design, backup/restore drill executed.
 - [ ] Docs: getting-started, operator guide, and network reference gain

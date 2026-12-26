@@ -35,5 +35,6 @@
 
 - [Engine API](./engine-api.md)
 - [Walrus & Sui](./walrus-sui.md)
+- [Walrus on mainnet](./walrus-mainnet.md)
 - [Metrics](./metrics.md)
 - [MCP Server](./mcp.md)
