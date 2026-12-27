@@ -27,9 +27,14 @@ written note in this file.
       the bumped tree — the wave carries its own acceptance evidence.
 - [ ] 5 consecutive green scheduled e2e-full runs (funding, compose-up, DA leg,
       forced-inclusion drill, carrier drill, settle — the whole pipeline).
-      Count: 1 of 5 — the 2026-12-25 12:51 UTC scheduled run (51787917826 on
-      `25cf84a`) passed job-for-job including the full-stack leg: the
-      run-wallet fix working as designed, the first green on the reset tip.
+      Count: 2 of 5 — the 2026-12-26 12:09 UTC scheduled run (51945651028 on
+      `fbcbc4b`) passed job-for-job including the full-stack e2e leg (56 min),
+      the first green on the current tip. The 2026-12-25 12:51 UTC run
+      (51787917826 on `25cf84a`) was the first green on the reset tip: the
+      run-wallet fix working as designed. At 2 of 5 on 2026-12-27 the exit
+      needs a green run on each remaining day of the window (Dec 27–31);
+      schedule drift and testnet flakes are the risk, and if the window closes
+      short, Phase 0 extends into January alongside the soak.
       Reset by the 2026-12-24 scheduled run (51589897968 on
       `d3b4056`): the rotation drill's staged-key funding transfer raced the
       sequencer's own settle txs on Sui's address-balance ledger — same-sender
@@ -85,10 +90,11 @@ written note in this file.
 - [ ] 14-day continuous testnet soak: sequencer + full node running
       uninterrupted; daily rotation drill; weekly halt/recovery drill; every
       incidents post-mortemed in the session report. (Green scheduled-run
-      streak: 1 of 5 — the 2026-12-25 scheduled run 51787917826 is the first
-      green on the fixed tip. The reset came from the rotation drill's
-      staged-key funding race (same-sender address-balance reservations,
-      2026-12-24); the fix landed on main as `561bca4`/`6477632`/`25cf84a`
+      streak: 2 of 5 — the 2026-12-26 scheduled run 51945651028 on
+      `fbcbc4b` is the second consecutive green; the 2026-12-25 run
+      51787917826 was the first on the fixed tip. The reset came from the
+      rotation drill's staged-key funding race (same-sender address-balance
+      reservations, 2026-12-24); the fix landed on main as `561bca4`/`6477632`/`25cf84a`
       (deterministic run wallets, deficit-based funding). The soak-prep tip `131b079` has no
       green full-stack run yet: the 12-23 01:29 push run's full-stack leg
       failed at preflight and the 12-23 scheduled run failed in the rotation
@@ -163,6 +169,18 @@ written note in this file.
       correctness bound, not a cost knob). The item stays open until the
       config is exercised against mainnet nodes in the Phase-2 deploy
       rehearsal.
+      Continued 2026-12-27: `walrus info` re-checked live (epoch 46, prices
+      unchanged, epoch window 2026-12-15 → 2026-12-29) and the cost model
+      corrected — the derived WAL figures had priced one billed unit per
+      encoded MiB, while `walrus info`'s example prices show billed units
+      running ~1.15x the encoded size; the tables now use a linear billed-units
+      model that reproduces the printed price points within 3%.
+      `blob-status` triage is validated against mainnet nodes (clean
+      stored/not-stored verdicts from this host). The blob-retention
+      extension procedure is now in the runbook; it is not yet rehearsed
+      against a live blob (no funded mainnet WAL on this host) and is planned
+      for the deploy rehearsal, which also covers the recovery read and the
+      write path.
 - [ ] Operator infrastructure: production hosts, key custody per the K4
       design, backup/restore drill executed.
 - [ ] Docs: getting-started, operator guide, and network reference gain
