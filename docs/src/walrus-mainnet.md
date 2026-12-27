@@ -9,8 +9,9 @@ config surface (`WalrusConfig` in `crates/node/src/config.rs`); the concepts
 behind the DA design live in [Walrus & Sui](./walrus-sui.md).
 
 All prices and system parameters below were recorded from a live
-`walrus --context mainnet info` on 2026-12-26 (epoch 46) and from the
-canonical [network reference](https://docs.wal.app/docs/network-reference).
+`walrus --context mainnet info` on 2026-12-26 (epoch 46) and re-checked live
+on 2026-12-27 (prices unchanged), plus the canonical
+[network reference](https://docs.wal.app/docs/network-reference).
 Walrus prices storage in USD terms and settles in WAL, so WAL amounts move
 when the oracle votes move. Never hardcode them; re-run `walrus info` at
 deploy time.
@@ -119,12 +120,19 @@ sized together.
 
 ## Cost model
 
-Walrus bills the encoded blob size: RedStuff erasure coding expands data about
-4.5x, plus a fixed 64 MiB of per-blob metadata. The fixed part dominates small
-blobs entirely. The model matches the live price points (epoch 46): 16 MiB of
-data encodes to 134 MiB, 512 MiB to 2.31 GiB, 13.6 GiB to 61.2 GiB.
+Walrus bills storage units, not data. RedStuff erasure coding expands a blob
+about 4.5x, a fixed 64 MiB of per-blob metadata sits on top, and the billed
+units exceed that encoded size by roughly 1.15x (per-symbol overhead that the
+encoded-size figure does not show). The fixed part dominates small blobs
+entirely. A linear model of the live price points — billed units
+= 71 + 5.2 per MiB of data — reproduces all three of `walrus info`'s example
+prices (16 MiB → 0.015 WAL, 512 MiB → 0.272, 13.6 GiB → 7.205 per epoch) within
+3%, so the WAL figures below are derived from it. Treat them as ±3% and
+re-price from `walrus info` at deploy time; an earlier version of this page
+priced blobs at one unit per encoded MiB, which understated WAL costs by
+6–13% depending on the figure.
 
-Live prices (epoch 46, 2026-12-26):
+Live prices (epoch 46, 2026-12-26, re-checked 2026-12-27):
 
 | Item                          | Price                        |
 | ----------------------------- | ---------------------------- |
@@ -133,14 +141,15 @@ Live prices (epoch 46, 2026-12-26):
 | Metadata alone (64 MiB, 1 epoch) | 0.0071 WAL                |
 | USD peg                       | $0.023 per GB per month, encoded size |
 
-Per-blob cost at the batch sizes worth considering:
+Per-blob cost at the batch sizes worth considering (billed units from the
+model above; the 16 MiB row is `walrus info`'s own example price):
 
-| Batch size | Encoded units | 1 epoch  | 53 epochs |
-| ---------- | ------------- | -------- | --------- |
-| 64 KiB     | 65            | 0.0067 WAL | 0.345 WAL |
-| 1 MiB      | 69            | 0.0071 WAL | 0.366 WAL |
-| 4 MiB      | 82            | 0.0084 WAL | 0.435 WAL |
-| 16 MiB     | 136           | 0.0138 WAL | 0.721 WAL |
+| Batch size | Encoded MiB | Billed units | 1 epoch  | 53 epochs |
+| ---------- | ----------- | ------------ | -------- | --------- |
+| 64 KiB     | 64.3        | 71.3         | 0.0071 WAL | 0.378 WAL |
+| 1 MiB      | 68.5        | 76.2         | 0.0076 WAL | 0.404 WAL |
+| 4 MiB      | 82          | 91.8         | 0.0092 WAL | 0.487 WAL |
+| 16 MiB     | 134         | 150          | 0.015 WAL | 0.795 WAL |
 
 Steady-state daily cost by sustained traffic (2 s blocks, ~250 bytes per
 transfer in the block payload, a 2-minute age flush as the floor under low
@@ -148,21 +157,21 @@ traffic):
 
 | Sustained tps | Batch   | Blobs/day | Encoded GB/day | WAL/day at 53 epochs | WAL/day at 4 epochs |
 | ------------- | ------- | --------- | -------------- | -------------------- | ------------------- |
-| 5             | 64 KiB  | 1,648     | 105            | 568                  | 43                  |
-| 5             | 1 MiB   | 720       | 49             | 263                  | 20                  |
-| 25            | 64 KiB  | 8,240     | 523            | 2,839                | 214                 |
-| 25            | 1 MiB   | 720       | 49             | 263                  | 20                  |
-| 25            | 4 MiB   | 720       | 58             | 313                  | 24                  |
-| 100           | 64 KiB  | 32,959    | 2,092          | 11,354               | 857                 |
-| 100           | 1 MiB   | 2,060     | 139            | 753                  | 57                  |
-| 100           | 4 MiB   | 720       | 58             | 313                  | 24                  |
+| 5             | 64 KiB  | 1,648     | 105            | 655                  | 49                  |
+| 5             | 1 MiB   | 720       | 49             | 306                  | 23                  |
+| 25            | 64 KiB  | 8,240     | 523            | 3,264                | 246                 |
+| 25            | 1 MiB   | 720       | 49             | 306                  | 23                  |
+| 25            | 4 MiB   | 720       | 58             | 362                  | 27                  |
+| 100           | 64 KiB  | 32,959    | 2,092          | 13,057               | 985                 |
+| 100           | 1 MiB   | 2,060     | 139            | 868                  | 65                  |
+| 100           | 4 MiB   | 720       | 58             | 362                  | 27                  |
 
 Four conclusions fall out of the table:
 
 1. The default posture (64 KiB batches, 53-epoch retention) is expensive at
    any sustained traffic. At 25 tps it posts 8,240 blobs/day and burns about
-   2,839 WAL/day, roughly $300/day at the peg. Every 64 KiB blob pays for 65
-   encoded units of which about 64 are metadata.
+   3,264 WAL/day, roughly $340/day at the peg. Every 64 KiB blob pays for
+   about 71 billed units of which effectively all are metadata.
 2. Batch size amortizes the metadata. At 1 MiB batches the blob count drops to
    the age-flush floor (one blob per 2 minutes, 720/day) and daily cost falls
    by an order of magnitude at the same retention. Above roughly 4 MiB the
@@ -174,9 +183,9 @@ Four conclusions fall out of the table:
    [force inclusion](./force-inclusion.md)). Lengthening it trades a
    correctness bound for storage cost; the batch size is the lever instead.
 4. Retention is the other lever, and it is linear. At 25 tps with 4 MiB
-   batches: 5.9 WAL/day at 1 epoch, 23.6 at 4, 76.8 at 13, 153.5 at 26,
-   312.9 at 53. The idle floor is 720 blobs/day, about 4.7 WAL/day at 1 epoch
-   and 248 WAL/day at 53.
+   batches: 6.8 WAL/day at 1 epoch, 27.3 at 4, 88.8 at 13, 177.6 at 26,
+   362 at 53. The idle floor is 720 blobs/day, about 5.1 WAL/day at 1 epoch
+   and 272 WAL/day at 53.
 
 Secondary costs: the write fee (720 blobs/day is 0.14 WAL/day, noise) and Sui
 gas, two to three transactions per blob, on the order of 1,500 to 2,200
@@ -188,8 +197,10 @@ Until the soak measures real sustained traffic:
 
 - `batch_size_bytes = 1048576` (1 MiB), or 4 MiB once sustained traffic
   exceeds roughly 50 tps.
-- `epochs = 4` (56 days of re-executability) with a documented extension
-  policy for archives, rather than the 53-epoch default.
+- `epochs = 4` (56 days of re-executability) with an extension pass for
+  archives, per the runbook's
+  [extending blob retention](./runbook.md#extending-blob-retention),
+  rather than the 53-epoch default.
 - Re-price from `walrus info` at deploy time; the WAL figures above move with
   the oracle.
 
@@ -199,8 +210,11 @@ Until the soak measures real sustained traffic:
   object IDs, token units, upload-relay configuration.
 - [Storage costs](https://docs.wal.app/docs/system-overview/storage-costs):
   the USD peg, encoded-size arithmetic, the cost calculator.
-- Live `walrus --context mainnet info` (epoch 46, 2026-12-26): 94 storage
-  nodes, 1000 shards, prices as tabled above.
+- Live `walrus --context mainnet info` (epoch 46, 2026-12-26; re-checked
+  2026-12-27, prices unchanged, epoch running 2026-12-15 → 2026-12-29):
+  94 storage nodes, 1000 shards, prices as tabled above; its three example
+  prices pin the billed-units factor (~1.15x the encoded size) that the
+  derived tables use.
 - Config surface: `crates/node/src/config.rs` (`WalrusConfig`),
   `crates/sui/src/lib.rs` (`TESTNET_PUBLISHER`, `TESTNET_AGGREGATOR`,
   `MAX_EPOCHS`).

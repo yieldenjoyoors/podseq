@@ -185,6 +185,42 @@ Blocks buffer for flush on size (`batch_size_bytes`) or age
 (`batch_flush_ms`, 120 s default), so short Walrus outages are absorbed, not
 fatal.
 
+### Extending blob retention
+
+The recommended mainnet posture buys four epochs (about 56 days) per blob, so
+a DA blob stops being readable roughly two months after it is posted. A blob
+expires at the beginning of its end epoch. Settlement keeps every height's
+blob id forever; what expiry ends is a full node's ability to re-execute a
+settled height from DA. The retention window is a verification-budget
+statement (see Walrus on mainnet), and the monthly extension pass is what
+keeps it true without paying two years of storage up front.
+
+Run the pass monthly. List the blobs inside two weeks of expiry —
+`walrus --context mainnet blob-status --blob-id <id>` prints the end epoch —
+and extend the ones still inside your verification budget:
+
+```sh
+walrus --context mainnet extend \
+  --blob-obj-id <BLOB_OBJECT_ID> --epochs-extended <N>
+```
+
+Two things bite:
+
+- The command takes the blob's Sui object id, not the blob id. The sequencer
+  records only the blob id (the value the settlement registry maps), so the
+  object id must come from the publisher's store response
+  (`newlyCreated.blobObject.id`) or from an explorer's blob page. Capture the
+  object ids at post time; recovering them later is explorer paging work over
+  thousands of blobs.
+- The wallet that extends is the publisher's own wallet: it owns every blob
+  the sequencer posts. Keep its keystore in the same custody set as the
+  operator key.
+
+Verify each extension with `blob-status`: the reported end epoch must move by
+the extended count. Extension is priced at the then-current unit storage
+price over the blob's billed units, so re-read `walrus info` before pricing a
+pass.
+
 ### Soaking
 
 The soak runner drives the stack continuously for the Phase-1 soak: the
@@ -232,10 +268,18 @@ evidence dir on pass **and** fail — copy the pattern for manual ops.
   run budget; loadgen at 23.3 included tps (p95 19.1 s); the rotation drill
   — staging, claim → adopt → retire, settlement under the swapped key, and
   the full node syncing through the swap from chain data alone.
+- **Validated live against mainnet nodes (2026-12-26/27):** the Walrus
+  mainnet client config resolves — `walrus info` prints the documented
+  system state (epoch 46, 94 nodes, 1000 shards, unit price 0.0001 WAL) and
+  `blob-status` returns clean stored/not-stored verdicts from this host.
 - **Designed and unit-tested, not yet drilled live:** the soak runner
   (`e2e/bin/soak.rs`, [Soaking](#soaking)). Its decision core — the journal
   fold, the drill cadence, the incident accounting — is unit-tested; the
   drills it drives are the CI-validated ones. The continuous run itself
   waits for a long-lived docker host.
-- **Designed and fuzzed, not yet drilled live:** mainnet-scale DA costs are
-  modeled but not yet measured.
+- **Modeled against live price points, not yet measured live:** mainnet-scale
+  DA costs come from the billed-units model checked against `walrus info`'s
+  example prices (epoch 46, see Walrus on mainnet). Real sustained traffic,
+  the recovery read, and the retention-extension pass
+  ([Extending blob retention](#extending-blob-retention)) await the Phase-2
+  deploy rehearsal.
