@@ -11,6 +11,7 @@
 - [Exit Queue](./exit-queue.md)
 - [Cap Rotation](./cap-rotation.md)
 - [Enshrined Bridge](./bridge.md)
+- [Security review scope](./security-review.md)
 
 # Overview
 
