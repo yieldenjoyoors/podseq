@@ -27,15 +27,16 @@ written note in this file.
       the bumped tree — the wave carries its own acceptance evidence.
 - [ ] 5 consecutive green scheduled e2e-full runs (funding, compose-up, DA leg,
       forced-inclusion drill, carrier drill, settle — the whole pipeline).
-      Count: 3 of 5 — the 2026-12-27 12:24 UTC scheduled run (52108036610 on
-      `d03b1bb`) passed job-for-job including the full-stack e2e leg (59
-      min). The 2026-12-26 12:09 UTC scheduled run (51945651028 on
-      `fbcbc4b`) and the 2026-12-25 12:51 UTC run (51787917826 on `25cf84a`,
-      first green on the reset tip, run-wallet fix working as designed) are
-      the earlier greens. At 3 of 5 on 2026-12-28, greens on the next two
-      scheduled runs (Dec 28–29) close Phase 0, with Dec 30–31 as buffer;
-      schedule drift and testnet flakes are the risk, and if the window
-      closes short, Phase 0 extends into January alongside the soak.
+      Count: 4 of 5 — the 2026-12-28 15:11 UTC scheduled run (52322990644 on
+      `af7a313`) passed job-for-job including the full-stack e2e leg (the
+      fire drifted three hours late but ran). The 2026-12-27 12:24 UTC run
+      (52108036610 on `d03b1bb`), the 2026-12-26 12:09 UTC run
+      (51945651028 on `fbcbc4b`) and the 2026-12-25 12:51 UTC run
+      (51787917826 on `25cf84a`, first green on the reset tip, run-wallet
+      fix working as designed) are the earlier greens. One green scheduled
+      run closes Phase 0, with Dec 30–31 as buffer; schedule drift and
+      testnet flakes are the risk, and if the window closes short, Phase 0
+      extends into January alongside the soak.
       Reset by the 2026-12-24 scheduled run (51589897968 on
       `d3b4056`): the rotation drill's staged-key funding transfer raced the
       sequencer's own settle txs on Sui's address-balance ledger — same-sender
@@ -91,10 +92,11 @@ written note in this file.
 - [ ] 14-day continuous testnet soak: sequencer + full node running
       uninterrupted; daily rotation drill; weekly halt/recovery drill; every
       incidents post-mortemed in the session report. (Green scheduled-run
-      streak: 3 of 5 — the 2026-12-27 scheduled run 52108036610 on
-      `d03b1bb` is the third consecutive green; the 2026-12-26 run
-      51945651028 on `fbcbc4b` and the 2026-12-25 run 51787917826 on
-      `25cf84a` are the earlier ones. The reset came from the
+      streak: 4 of 5 — the 2026-12-28 scheduled run 52322990644 on
+      `af7a313` is the fourth consecutive green; the 2026-12-27 run
+      52108036610 on `d03b1bb`, the 2026-12-26 run
+      51945651028 on `fbcbc4b` and the 2026-12-25 run
+      51787917826 on `25cf84a` are the earlier ones. The reset came from the
       rotation drill's staged-key funding race (same-sender address-balance
       reservations, 2026-12-24); the fix landed on main as `561bca4`/`6477632`/`25cf84a`
       (deterministic run wallets, deficit-based funding). The soak-prep tip `131b079` has no
@@ -165,6 +167,14 @@ written note in this file.
       (unit-tested only, no live drill in the release/persist window) and
       the header-carried signer key, the one sequencer-supplied value
       full-node verification trusts.
+      First review chunk landed 2026-12-29: the bridge target's unit
+      coverage now spans both sides of the seam — the relayer's cursor
+      persistence is atomic (temp file + rename) with torn-file forensics
+      (`bridge_cursors.corrupt`, rewind logged), and the Move release
+      window gained replay, cross-type key-independence, and over-reserve
+      abort tests. Remaining on this target: a drill that kills the
+      relayer inside the release/persist window on a running stack. Next
+      review target: the header-carried signer key.
 - [ ] Sui mainnet package deployment procedure written and rehearsed on
       testnet: settlement, bridge, rotation — including the upgrade-cap
       custody handoff.

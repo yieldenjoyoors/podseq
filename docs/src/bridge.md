@@ -87,8 +87,14 @@ See `solidity/README.md` for compile and predeploy instructions.
   - L2 `WithdrawalInitiated` logs → `bridge::withdraw` on Sui, with the coin
     type taken from the emitting token.
 
-Cursors and the token registry are persisted to `bridge_cursors.json` in one
-write, so a restart resumes without re-minting, re-releasing, or rescanning.
+Cursors and the token registry are persisted to `bridge_cursors.json`. Each
+persist writes a temp file and renames it into place, so a crash mid-write
+cannot leave a torn file behind. If the file still does not parse on startup
+(an older crash, or a hand edit), the relayer moves it to
+`bridge_cursors.corrupt` and logs the rewind instead of silently forgetting
+its place: the deposit cursor re-syncs from the vault's `deposit_nonce`, and
+a replayed release no-ops against the vault's `processed_withdrawals` table,
+so the rescan costs gas on already-processed logs but cannot double-spend.
 The full factory history is indexed only on first start, in bounded chunks
 (`createBridge` is permissionless, so the token count is unbounded).
 

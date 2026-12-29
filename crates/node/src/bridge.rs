@@ -1427,25 +1427,55 @@ async fn setup_relayer(
 
 // ---------- cursor persistence ----------
 
+/// Loads the persisted cursors, recovering from a torn file.
+///
+/// First run (no file) starts from defaults. A file that does not parse is a
+/// torn or hand-corrupted cursor store: it moves aside as `<path>.corrupt`
+/// for forensics, the scan restarts from the chain backstops (the vault's
+/// `deposit_nonce` and the Sui `processed_withdrawals` replay guard), and the
+/// rewind is logged so an operator sees the re-scan cost instead of guessing.
 async fn load_cursors(path: &Path) -> Cursors {
-    match tokio::fs::read_to_string(path).await {
-        Ok(text) => match serde_json::from_str(&text) {
-            Ok(c) => {
-                info!(path = %path.display(), "bridge cursors loaded");
-                c
+    let text = match tokio::fs::read_to_string(path).await {
+        Ok(text) => text,
+        Err(_) => return Cursors::default(),
+    };
+    match serde_json::from_str(&text) {
+        Ok(c) => {
+            info!(path = %path.display(), "bridge cursors loaded");
+            c
+        }
+        Err(e) => {
+            let corrupt = path.with_extension("corrupt");
+            warn!(
+                path = %path.display(),
+                error = %e,
+                backup = %corrupt.display(),
+                "bridge cursor file is corrupt; preserving it aside and rescanning from chain"
+            );
+            if let Err(rename_err) = tokio::fs::rename(path, &corrupt).await {
+                warn!(error = %rename_err, "bridge: failed to move the corrupt cursor file aside");
             }
-            Err(_) => Cursors::default(),
-        },
-        Err(_) => Cursors::default(),
+            Cursors::default()
+        }
     }
 }
 
+/// Persists the cursors atomically: a temp file in the same directory is
+/// swapped into place with a rename, so a crash mid-write can never leave a
+/// torn main file behind (the corrupt-file recovery in [`load_cursors`] then
+/// only covers external corruption).
 async fn persist_cursors(path: &Path, cursors: &Cursors) {
     let Ok(json) = serde_json::to_string_pretty(cursors) else {
         return;
     };
-    if let Err(e) = tokio::fs::write(path, json).await {
+    let tmp = path.with_extension("tmp");
+    if let Err(e) = tokio::fs::write(&tmp, json).await {
         warn!(error = %e, "bridge: failed to persist cursors");
+        return;
+    }
+    if let Err(e) = tokio::fs::rename(&tmp, path).await {
+        warn!(error = %e, "bridge: failed to swap the cursor file into place");
+        let _ = tokio::fs::remove_file(&tmp).await;
     }
 }
 
@@ -1777,5 +1807,98 @@ mod tests {
     #[test]
     fn decode_abi_address_rejects_short_buffer() {
         assert!(decode_abi_address(&[0u8; 19]).is_err());
+    }
+
+    // ---------- cursor persistence crash windows ----------
+
+    /// Unique per-process scratch dir for cursor-file tests.
+    fn cursor_test_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "podseq-bridge-cursors-{}-{name}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock after epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("create test dir");
+        dir
+    }
+
+    #[tokio::test]
+    async fn load_cursors_absent_file_defaults_without_side_effects() {
+        let dir = cursor_test_dir("absent");
+        let path = dir.join("bridge_cursors.json");
+
+        let cursors = load_cursors(&path).await;
+
+        assert_eq!(cursors.next_deposit_nonce, 0);
+        assert_eq!(cursors.next_l2_block, 0);
+        assert!(!path.exists(), "a load must not create the file");
+        assert!(!path.with_extension("corrupt").exists());
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    /// A torn write must not silently rewind the scan: the corrupt file moves
+    /// aside for forensics and the relayer restarts from the chain backstops.
+    #[tokio::test]
+    async fn load_cursors_torn_file_is_preserved_aside_and_defaults() {
+        let dir = cursor_test_dir("torn");
+        let path = dir.join("bridge_cursors.json");
+        let torn_shapes = [
+            r#"{"next_deposit_nonce": 4, "next_l2"#.to_string(),
+            String::new(),
+        ];
+        for torn in torn_shapes {
+            std::fs::write(&path, &torn).expect("write torn file");
+            let corrupt = path.with_extension("corrupt");
+
+            let cursors = load_cursors(&path).await;
+
+            assert_eq!(cursors.next_deposit_nonce, 0, "a torn file must not parse");
+            assert_eq!(cursors.next_l2_block, 0);
+            assert!(
+                !path.exists(),
+                "the corrupt file must move aside, not stay in place"
+            );
+            let preserved = std::fs::read_to_string(&corrupt).expect("corrupt file preserved");
+            assert_eq!(preserved, torn, "preserved bytes match the torn file");
+            std::fs::remove_file(&corrupt).expect("cleanup");
+        }
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    /// The recovery story end to end: restart on a torn file preserves it
+    /// aside, the next pass's persist repairs the main file, the forensic
+    /// copy stays, and no temp file is left behind.
+    #[tokio::test]
+    async fn persist_cursors_repairs_a_torn_file_and_leaves_no_temp() {
+        let dir = cursor_test_dir("repair");
+        let path = dir.join("bridge_cursors.json");
+        let corrupt = path.with_extension("corrupt");
+        std::fs::write(&path, "{\"next_deposit_no").expect("write torn file");
+
+        let cursors = load_cursors(&path).await;
+        assert_eq!(cursors.next_l2_block, 0);
+        assert!(corrupt.exists());
+
+        let cursors = Cursors {
+            next_deposit_nonce: 3,
+            next_l2_block: 41,
+            ..Cursors::default()
+        };
+        persist_cursors(&path, &cursors).await;
+
+        let reloaded = load_cursors(&path).await;
+        assert_eq!(reloaded.next_deposit_nonce, 3);
+        assert_eq!(reloaded.next_l2_block, 41);
+        assert!(
+            !path.with_extension("tmp").exists(),
+            "no temp file left behind"
+        );
+        let preserved = std::fs::read_to_string(&corrupt).expect("forensics intact");
+        assert_eq!(preserved, "{\"next_deposit_no");
+        std::fs::remove_file(&corrupt).expect("cleanup");
+        std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 }
