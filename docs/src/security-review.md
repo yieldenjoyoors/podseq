@@ -114,12 +114,16 @@ failure.
 Verified by: the CI hermetic leg (`bridge_bootstrap` against a real Reth:
 genesis predeploys, one-time bootstrap, mint and withdrawal surfaces,
 `BridgeCreated` log rebuild) and the full-stack run, which drives a Sui
-deposit → L2 mint → L2 withdrawal round trip every scheduled run. What stays
-unit-level only: the relayer crash-recovery interleavings — no live drill
-replays a crash between the Sui release and the cursor persist, which is the
-exact window the `processed_withdrawals` table exists for. A reviewer should
-weight those paths and the Move module's small unit-test count (five tests
-for 821 lines) against the fund flows the vault guards.
+deposit → L2 mint → L2 withdrawal round trip every scheduled run. The
+cursor-persistence crash windows are unit-tested on both sides of the seam:
+the relayer's cursor file is written atomically (temp file + rename), a
+torn or hand-corrupted file moves aside as `bridge_cursors.corrupt` with
+the rewind logged, and the Move tests pin the release window the
+`processed_withdrawals` table exists for (replay no-op per
+`(coin_type, l2_nonce)`, key independence across coin types sharing an L2
+nonce, the over-reserve abort). What stays live-only: no drill kills a
+relayer between the Sui release and the cursor persist on a running stack;
+the unit tests replay each interleaving's halves instead.
 
 ### Exit queue (the escape path)
 
@@ -330,9 +334,10 @@ and the mainnet plan:
 - Testnet protocol drift bit a publish once (stale CLI); the mainnet deploy
   procedure must pin the CLI release to the network's protocol version.
 - The bridge vault's crash-recovery interleavings (double-release
-  idempotency, cursor desync) are unit-tested only — no live drill replays
-  a crash in the release/persist window; the happy paths are exercised
-  end to end in CI.
+  idempotency, cursor desync) are unit-tested, including the cursor file's
+  torn-write recovery and the release replay window; no live drill kills
+  the relayer inside that window, so the interleavings remain unproven on
+  a running stack.
 - The rotation and inclusion-window widening timelock staging paths are
   fuzzed and unit-tested; only the immediate narrowing is drilled live.
 

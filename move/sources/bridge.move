@@ -614,6 +614,68 @@ module podseq::bridge {
         destroy_vault_empty(vault);
     }
 
+    /// The replay key is `(coin_type, l2_nonce)`: two coin types sharing one
+    /// L2 nonce release independently, and each replay guard holds without
+    /// touching the other. An indexer that correlated releases by
+    /// `l2_nonce` alone would conflate these two withdrawals.
+    #[test]
+    fun withdraw_keys_are_independent_across_coin_types() {
+        let ctx = &mut ctx_for(ALICE, 1);
+        let mut vault = rotated_vault_for_testing(ctx);
+        let clock = clock::create_for_testing(ctx);
+
+        let coin = coin::mint_for_testing<TestCoin>(100, ctx);
+        deposit<TestCoin>(&mut vault, coin, TEST_RECIPIENT, ctx);
+        let other = coin::mint_for_testing<OtherCoin>(60, ctx);
+        deposit<OtherCoin>(&mut vault, other, TEST_RECIPIENT, ctx);
+
+        // Same L2 nonce, two coin types: both release.
+        assert!(withdraw_as<TestCoin>(&mut vault, &clock, @0x1, 40, 7, ctx), 0);
+        assert!(withdraw_as<OtherCoin>(&mut vault, &clock, @0x2, 60, 7, ctx), 0);
+        assert!(reserve<TestCoin>(&vault) == 60, 0);
+        assert!(reserve<OtherCoin>(&vault) == 0, 0);
+        assert!(withdraw_nonce(&vault) == 2, 0);
+
+        // Each side's replay no-ops; the other's nonce stays live.
+        assert!(!withdraw_as<TestCoin>(&mut vault, &clock, @0x1, 40, 7, ctx), 0);
+        assert!(reserve<TestCoin>(&vault) == 60, 0);
+        assert!(!withdraw_as<OtherCoin>(&mut vault, &clock, @0x2, 60, 7, ctx), 0);
+        assert!(withdraw_nonce(&vault) == 2, 0);
+
+        clock::destroy_for_testing(clock);
+        drain_test_reserve<TestCoin>(&mut vault);
+        drain_test_reserve<OtherCoin>(&mut vault);
+        let rec0 = table::remove(&mut vault.deposits, 0);
+        let DepositRecord { amount: _, recipient_l2: _, coin_type: _ } = rec0;
+        let rec1 = table::remove(&mut vault.deposits, 1);
+        let DepositRecord { amount: _, recipient_l2: _, coin_type: _ } = rec1;
+        clear_withdrawal_for_testing<TestCoin>(&mut vault, 7);
+        clear_withdrawal_for_testing<OtherCoin>(&mut vault, 7);
+        destroy_rotation_for_testing(&mut vault);
+        destroy_vault_empty(vault);
+    }
+
+    /// The relayer classifies an over-reserve release as retriable and funds
+    /// the vault before the next pass; the abort must name the liquidity
+    /// class the alert pages on.
+    #[test, expected_failure(abort_code = E_INSUFFICIENT_LIQUIDITY)]
+    fun withdraw_over_reserve_aborts() {
+        let ctx = &mut ctx_for(ALICE, 1);
+        let mut vault = rotated_vault_for_testing(ctx);
+        let clock = clock::create_for_testing(ctx);
+
+        let coin = coin::mint_for_testing<TestCoin>(10, ctx);
+        deposit<TestCoin>(&mut vault, coin, TEST_RECIPIENT, ctx);
+        withdraw_as<TestCoin>(&mut vault, &clock, @0x1, 11, 7, ctx);
+
+        clock::destroy_for_testing(clock);
+        drain_test_reserve<TestCoin>(&mut vault);
+        let rec = table::remove(&mut vault.deposits, 0);
+        let DepositRecord { amount: _, recipient_l2: _, coin_type: _ } = rec;
+        destroy_rotation_for_testing(&mut vault);
+        destroy_vault_empty(vault);
+    }
+
     #[test, expected_failure(abort_code = E_NOT_AUTHORIZED_FOR_TEST, location = rotation)]
     fun withdraw_as_requires_the_authority() {
         let mut ctx_a = ctx_for(ALICE, 1);
