@@ -24,6 +24,7 @@ use podseq_sui::{
     deadline::{DeadlineError, DeadlineStatus},
     Client as SuiClient,
 };
+use sui_sdk_types::Address as SuiAddress;
 
 use crate::metrics::PodseqMetrics;
 use crate::store::StateStore;
@@ -542,7 +543,7 @@ impl FullNode {
                 .find(|b| b.header.height == height)
                 .with_context(|| format!("height {height} not found in DA batch"))?;
 
-            self.verify_signature(&block).await?;
+            self.verify_signature(&block, AnchorMode::Settled).await?;
             self.apply_and_finalize(&block).await?;
             self.verify_and_record_state_root(height, &block.header.state_root)
                 .await?;
@@ -598,16 +599,15 @@ impl FullNode {
         Ok(())
     }
 
-    /// Verifies a block's signature. A block carrying the configured key
-    /// (or no key at all — pre-carry blocks) verifies against that pin; a
-    /// block carrying a different key verifies under the carried key — the
-    /// signing message commits to it — and is then anchored to chain state:
-    /// its address must be in the registry rotation state's authorized
-    /// signer set at the clock's now. A missing rotation state means a
-    /// pre-entombment chain, which cannot produce a non-configured signer,
-    /// so the block is rejected; a degraded feed read fails the height so
-    /// the sync retries, and never accepts an unanchored key.
-    async fn verify_signature(&self, block: &podseq_core::Block) -> Result<()> {
+    /// Verifies a block's signature under the anchor policy its path demands.
+    ///
+    /// A block carrying the configured key (or no key at all — pre-carry
+    /// blocks) verifies against that pin in both modes. A block carrying a
+    /// different key verifies under the carried key — the signing message
+    /// commits to it — and then anchors to chain state per [`AnchorMode`]:
+    /// settled DA heights attribute (a miss warns), unsettled p2p announces
+    /// gate (a miss rejects).
+    async fn verify_signature(&self, block: &podseq_core::Block, mode: AnchorMode) -> Result<()> {
         let config_key = self
             .sequencer_pubkey
             .as_ref()
@@ -617,6 +617,7 @@ impl FullNode {
             config_key,
             self.configured_pubkey,
             self.signer_feed.as_ref(),
+            mode,
         )
         .await
     }
@@ -653,7 +654,8 @@ impl FullNode {
             }
         };
 
-        self.verify_signature(&block).await?;
+        // `handle_announced_block` verifies the signature before applying;
+        // verifying here too would read the signer-key anchor twice.
         self.handle_announced_block(&block).await
     }
 
@@ -662,7 +664,7 @@ impl FullNode {
     /// skipped and the DA path re-adjudicates the same height from the
     /// settled blob.
     async fn handle_announced_block(&mut self, block: &podseq_core::Block) -> Result<()> {
-        self.verify_signature(block).await?;
+        self.verify_signature(block, AnchorMode::Strict).await?;
         match self.apply_block(block).await {
             Ok(ApplyOutcome::Applied) => Ok(()),
             Ok(ApplyOutcome::Rejected(rejection)) => {
@@ -1052,22 +1054,40 @@ fn build_state_root_reader(config: &Config) -> Option<StateRootReader<SuiInboxTr
     }
 }
 
+/// How strictly a carried signer key must anchor to chain state.
+///
+/// The anchor reads the signer set *at the clock's now* (authority plus the
+/// previous authority inside its grace window). `RotationState` keeps no
+/// history, so once a key's grace expires one rotation later, blocks from its
+/// era can never satisfy the anchor again — on the settled DA path that must
+/// not stall the sync, because the height's authorization comes from `settle`
+/// committing its blob id under `SettlerCap`, not from the header signature.
+/// On the p2p path the anchor still gates: peers are not the finalization
+/// authority, and a key outside the current signer set has no business
+/// announcing unsettled heights.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AnchorMode {
+    /// Settled DA heights: the signature check is attribution, and an anchor
+    /// miss or read failure warns instead of failing the height.
+    Settled,
+    /// Unsettled p2p announces: the anchor gates, and any miss rejects.
+    Strict,
+}
+
 /// Verifies a block's signature against the configured pin and, for a
 /// carried key that differs from the pin, the registry rotation state.
 ///
-/// A block carrying the configured key (or no key at all — pre-carry
-/// blocks) verifies against the pin alone. A block carrying a different key
-/// verifies under the carried key — the signing message commits to it — and
-/// is then anchored to chain state: its address must be in the authorized
-/// signer set at the clock's now. A missing rotation state means a
-/// pre-entombment chain, which cannot produce a non-configured signer, so
-/// the block is rejected; a degraded feed read fails the height so the sync
-/// retries, and never accepts an unanchored key.
+/// The signature must verify under the carried key in both modes — the
+/// signing message commits to it, so the check cannot degrade without losing
+/// attribution entirely. The chain anchor then applies per [`AnchorMode`]:
+/// `Settled` warns on a miss (or a missing state, or a degraded feed read),
+/// `Strict` rejects.
 async fn verify_signature_anchored<F: InboxTransport>(
     block: &podseq_core::Block,
     config_key: &sui_crypto::ed25519::Ed25519VerifyingKey,
     configured_pubkey: [u8; 32],
     signer_feed: Option<&BlockSignerFeed<F>>,
+    mode: AnchorMode,
 ) -> Result<()> {
     let carried = block.header.signer_pubkey;
     let Some(carried_key) = carried else {
@@ -1089,12 +1109,92 @@ async fn verify_signature_anchored<F: InboxTransport>(
         anyhow::bail!(e);
     }
 
-    let feed = signer_feed.context(
-        "block carries a non-configured signer key but sui.settlement_package_id \
-         is unset — the key cannot be anchored to chain state; configure the \
-         package id to follow rotations",
-    )?;
     let address = carried_pubkey.derive_address();
+    match mode {
+        AnchorMode::Settled => anchor_settled(block, address, signer_feed).await,
+        AnchorMode::Strict => anchor_strict(block, address, signer_feed).await,
+    }
+}
+
+/// The settled-DA anchor: attribution only. The height's authorization comes
+/// from `settle` committing its blob id under `SettlerCap`, so every anchor
+/// outcome logs and continues — a miss names an expired earlier era, a
+/// missing rotation state or a degraded read costs attribution, never sync.
+async fn anchor_settled<F: InboxTransport>(
+    block: &podseq_core::Block,
+    address: SuiAddress,
+    signer_feed: Option<&BlockSignerFeed<F>>,
+) -> Result<()> {
+    let Some(feed) = signer_feed else {
+        warn!(
+            height = block.header.height,
+            signer = %address,
+            "carried signer key cannot be anchored (no settlement package id \
+             configured); the settled height's authorization comes from settle — \
+             continuing with attribution only"
+        );
+        return Ok(());
+    };
+    match feed.read().await {
+        Ok(signers) if signers.contains(&address) => {
+            debug!(
+                height = block.header.height,
+                signer = %address,
+                "carried signer key authorized by the registry rotation state"
+            );
+            Ok(())
+        }
+        Ok(signers) => {
+            warn!(
+                height = block.header.height,
+                signer = %address,
+                ?signers,
+                "carried signer key is outside the rotation state's current signer \
+                 set (an expired earlier era); the settled height's authorization \
+                 comes from settle — continuing with attribution only"
+            );
+            Ok(())
+        }
+        Err(InboxError::NotFound(_)) => {
+            warn!(
+                height = block.header.height,
+                signer = %address,
+                "no rotation state on chain to anchor the carried key; the settled \
+                 height's authorization comes from settle — continuing with \
+                 attribution only"
+            );
+            Ok(())
+        }
+        Err(e) => {
+            warn!(
+                height = block.header.height,
+                error = %e,
+                "signer-key anchor read failed on a settled height; the height's \
+                 authorization comes from settle — continuing with attribution only"
+            );
+            Ok(())
+        }
+    }
+}
+
+/// The p2p anchor: gating. Peers are not the finalization authority, and a
+/// key outside the signer set authorized right now has no business
+/// announcing unsettled heights — every miss rejects, and a degraded read
+/// fails the height so the sync retries rather than accepting an unanchored
+/// key. A missing rotation state means a pre-entombment chain, which cannot
+/// produce a non-configured signer, so the block is rejected too.
+async fn anchor_strict<F: InboxTransport>(
+    block: &podseq_core::Block,
+    address: SuiAddress,
+    signer_feed: Option<&BlockSignerFeed<F>>,
+) -> Result<()> {
+    let Some(feed) = signer_feed else {
+        anyhow::bail!(
+            "block carries a non-configured signer key but sui.settlement_package_id \
+             is unset — the key cannot be anchored to chain state; configure the \
+             package id to follow rotations"
+        );
+    };
     match feed.read().await {
         Ok(signers) if signers.contains(&address) => {
             debug!(
@@ -2876,11 +2976,21 @@ mod block_gate_tests {
         block: &podseq_core::Block,
         signer_feed: Option<&BlockSignerFeed<ChainMock>>,
     ) -> Result<()> {
+        anchored_in(config_key, block, signer_feed, AnchorMode::Strict).await
+    }
+
+    async fn anchored_in(
+        config_key: &Ed25519PrivateKey,
+        block: &podseq_core::Block,
+        signer_feed: Option<&BlockSignerFeed<ChainMock>>,
+        mode: AnchorMode,
+    ) -> Result<()> {
         verify_signature_anchored(
             block,
             &verifying_key(config_key),
             configured_bytes(config_key),
             signer_feed,
+            mode,
         )
         .await
     }
@@ -2931,9 +3041,12 @@ mod block_gate_tests {
         node.configured_pubkey = configured_bytes(&operator);
         node.signer_feed = None;
 
-        node.verify_signature(&signed_block(&operator, Some(configured_bytes(&operator))))
-            .await
-            .expect("the method verifies through the node's pin");
+        node.verify_signature(
+            &signed_block(&operator, Some(configured_bytes(&operator))),
+            AnchorMode::Strict,
+        )
+        .await
+        .expect("the method verifies through the node's pin");
     }
 
     #[tokio::test]
@@ -3074,6 +3187,155 @@ mod block_gate_tests {
         )
         .await
         .expect("the pin covers its own key");
+    }
+
+    #[tokio::test]
+    async fn a_settled_height_from_an_expired_era_still_verifies() {
+        let operator = key(1);
+        let rotated = key(2);
+        let previous = key(3);
+        // The chain rotated past `previous` and its grace expired (now
+        // 5_001 > until 5_000). A full node syncing the heights `previous`
+        // signed must still verify them: the height's authorization comes
+        // from settle committing its blob id, not from the header signature.
+        let chain = feed(ChainMock::rotation(
+            &rotated,
+            Some((&previous, 5_000)),
+            5_001,
+        ));
+
+        anchored_in(
+            &operator,
+            &signed_block(&previous, Some(configured_bytes(&previous))),
+            Some(&chain),
+            AnchorMode::Settled,
+        )
+        .await
+        .expect("an expired-era settled height syncs; the anchor is attribution only");
+    }
+
+    #[tokio::test]
+    async fn a_p2p_announce_from_an_expired_era_is_still_rejected() {
+        let operator = key(1);
+        let rotated = key(2);
+        let previous = key(3);
+        let chain = feed(ChainMock::rotation(
+            &rotated,
+            Some((&previous, 5_000)),
+            5_001,
+        ));
+
+        let outcome = anchored_in(
+            &operator,
+            &signed_block(&previous, Some(configured_bytes(&previous))),
+            Some(&chain),
+            AnchorMode::Strict,
+        )
+        .await;
+        assert!(
+            outcome.is_err(),
+            "an unsettled announce from a key outside the current signer set is rejected"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_settled_height_with_a_bad_signature_is_still_rejected() {
+        let operator = key(1);
+        let rotated = key(2);
+        let other = key(3);
+        let chain = feed(ChainMock::rotation(&rotated, None, 1_000));
+
+        let mut block = signed_block(&other, Some(configured_bytes(&rotated)));
+        // The header names the rotated key; the signature is someone else's.
+        block.signature = signed_block(&other, Some(configured_bytes(&other))).signature;
+        let outcome = anchored_in(&operator, &block, Some(&chain), AnchorMode::Settled).await;
+        assert!(
+            outcome.is_err(),
+            "a settled height still requires the signature to verify under the carried key"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_settled_height_signed_by_a_stranger_key_verifies_with_attribution() {
+        let operator = key(1);
+        let rotated = key(2);
+        let stranger = key(3);
+        let chain = feed(ChainMock::rotation(&rotated, None, 1_000));
+
+        anchored_in(
+            &operator,
+            &signed_block(&stranger, Some(configured_bytes(&stranger))),
+            Some(&chain),
+            AnchorMode::Settled,
+        )
+        .await
+        .expect("settle authorized the blob; the unknown key is an attribution warning");
+    }
+
+    #[tokio::test]
+    async fn a_degraded_anchor_read_does_not_fail_a_settled_height() {
+        let operator = key(1);
+        let rotated = key(2);
+        let chain = feed(ChainMock::Broken);
+
+        anchored_in(
+            &operator,
+            &signed_block(&rotated, Some(configured_bytes(&rotated))),
+            Some(&chain),
+            AnchorMode::Settled,
+        )
+        .await
+        .expect("a degraded anchor read warns on a settled height instead of stalling sync");
+    }
+
+    #[tokio::test]
+    async fn a_settled_height_signed_by_the_current_authority_verifies() {
+        let operator = key(1);
+        let rotated = key(2);
+        let chain = feed(ChainMock::rotation(&rotated, None, 1_000));
+
+        anchored_in(
+            &operator,
+            &signed_block(&rotated, Some(configured_bytes(&rotated))),
+            Some(&chain),
+            AnchorMode::Settled,
+        )
+        .await
+        .expect("the settled path still honors the authorized set as a fast pass");
+    }
+
+    #[tokio::test]
+    async fn a_settled_height_without_a_feed_config_verifies_with_attribution() {
+        let operator = key(1);
+        let rotated = key(2);
+
+        anchored_in(
+            &operator,
+            &signed_block(&rotated, Some(configured_bytes(&rotated))),
+            None,
+            AnchorMode::Settled,
+        )
+        .await
+        .expect("a settled height warns on the missing package id instead of failing");
+    }
+
+    #[tokio::test]
+    async fn a_p2p_announce_without_a_feed_config_is_rejected() {
+        let operator = key(1);
+        let rotated = key(2);
+
+        let outcome = anchored_in(
+            &operator,
+            &signed_block(&rotated, Some(configured_bytes(&rotated))),
+            None,
+            AnchorMode::Strict,
+        )
+        .await;
+        let err = outcome.expect_err("a strict height cannot anchor without the package id");
+        assert!(
+            err.to_string().contains("settlement_package_id"),
+            "the error names the missing config: {err}"
+        );
     }
 
     #[test]

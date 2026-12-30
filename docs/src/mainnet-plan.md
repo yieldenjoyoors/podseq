@@ -91,11 +91,11 @@ written note in this file.
 - [ ] 14-day continuous testnet soak: sequencer + full node running
       uninterrupted; daily rotation drill; weekly halt/recovery drill; every
       incidents post-mortemed in the session report. (Green scheduled-run
-      streak: 4 of 5 — the 2026-12-28 scheduled run 52322990644 on
-      `af7a313` is the fourth consecutive green; the 2026-12-27 run
-      52108036610 on `d03b1bb`, the 2026-12-26 run
-      51945651028 on `fbcbc4b` and the 2026-12-25 run
-      51787917826 on `25cf84a` are the earlier ones. The reset came from the
+      streak: 5 of 5 — complete, Phase 0 closed 2026-12-29: the 12-29 run
+      52539225112 on `ae616ed` joins the 12-28 run 52322990644 on
+      `af7a313`, the 12-27 run 52108036610 on `d03b1bb`, the 12-26 run
+      51945651028 on `fbcbc4b` and the 12-25 run
+      51787917826 on `25cf84a`. The reset came from the
       rotation drill's staged-key funding race (same-sender address-balance
       reservations, 2026-12-24); the fix landed on main as `561bca4`/`6477632`/`25cf84a`
       (deterministic run wallets, deficit-based funding). The soak-prep tip `131b079` has no
@@ -172,8 +172,21 @@ written note in this file.
       (`bridge_cursors.corrupt`, rewind logged), and the Move release
       window gained replay, cross-type key-independence, and over-reserve
       abort tests. Remaining on this target: a drill that kills the
-      relayer inside the release/persist window on a running stack. Next
-      review target: the header-carried signer key.
+      relayer inside the release/persist window on a running stack.
+      Second chunk landed 2026-12-30: the header-carried signer key, the
+      sequencer-supplied value full-node verification trusts, was attacked
+      as named. The trust chain held (signature commits to the carried key,
+      anchor fail-closed, no keyless/keyed ambiguity); the review found a
+      fail-closed liveness break instead — the anchor reads the signer set
+      at the clock's now and `RotationState` keeps no history, so heights
+      from an expired signer era could never anchor and a full node joining
+      after two rotations stalled. Fixed the same day: the anchor is
+      path-scoped (`AnchorMode`) — settled DA heights treat it as
+      attribution (the height's authorization is `settle` itself), p2p
+      announces still gate on it. Full analysis in
+      `security-review.md`'s custody surface. Next review targets: the
+      relayer-kill drill (still open on the bridge target) and the
+      settlement/inbox deadline arithmetic.
 - [ ] Sui mainnet package deployment procedure written and rehearsed on
       testnet: settlement, bridge, rotation — including the upgrade-cap
       custody handoff.

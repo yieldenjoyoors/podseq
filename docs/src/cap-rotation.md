@@ -523,6 +523,15 @@ Consumers follow the pointer instead of editing config:
   full node must run a carried-key binary before the first rotation it has
   to follow, and needs `sui.settlement_package_id` set (see the runbook's
   rotation procedure).
+  One hole found in the 2026-12-30 security review, since fixed: the anchor
+  reads the signer set *at the clock's now*, and `RotationState` keeps no
+  history — a key whose grace expired one rotation later could never anchor
+  again, so a full node joining after two rotations stalled at the first
+  height of the middle era (fail-closed: nothing forged was accepted). The
+  anchor is now path-scoped: settled DA heights treat it as attribution (the
+  height's authorization comes from `settle` committing the blob id under
+  `SettlerCap`), while unsettled p2p announces still gate on it. See the
+  security review's custody surface for the full analysis.
 - **Pre-claim compromise of the current key** can cancel a pending rotation but
   can no longer steer one: requesting requires the object's `OpsCap` (see ops
   custody above), which the sequencer key does not hold. The remaining power —
