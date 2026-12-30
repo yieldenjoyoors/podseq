@@ -25,21 +25,20 @@ written note in this file.
       landing SHA; branch deleted. The push-tip CI run on `8232c48`
       (49443454638) is green job-for-job, including the full-stack e2e leg on
       the bumped tree — the wave carries its own acceptance evidence.
-- [ ] 5 consecutive green scheduled e2e-full runs (funding, compose-up, DA leg,
+- [x] 5 consecutive green scheduled e2e-full runs (funding, compose-up, DA leg,
       forced-inclusion drill, carrier drill, settle — the whole pipeline).
-      Count: 4 of 5 — the 2026-12-28 15:11 UTC scheduled run (52322990644 on
-      `af7a313`) passed job-for-job including the full-stack e2e leg (the
-      fire drifted three hours late but ran). The 2026-12-27 12:24 UTC run
-      (52108036610 on `d03b1bb`), the 2026-12-26 12:09 UTC run
-      (51945651028 on `fbcbc4b`) and the 2026-12-25 12:51 UTC run
-      (51787917826 on `25cf84a`, first green on the reset tip, run-wallet
-      fix working as designed) are the earlier greens. One green scheduled
-      run closes Phase 0, with Dec 30–31 as buffer; schedule drift and
-      testnet flakes are the risk, and if the window closes short, Phase 0
-      extends into January alongside the soak.
-      Reset by the 2026-12-24 scheduled run (51589897968 on
-      `d3b4056`): the rotation drill's staged-key funding transfer raced the
-      sequencer's own settle txs on Sui's address-balance ledger — same-sender
+      CLOSED 2026-12-29: the fifth consecutive green scheduled run
+      (52539225112 on `ae616ed`, 2026-12-29, green job-for-job including the
+      full-stack e2e leg) completed the streak on the tip carrying every
+      stabilization fix. The five greens: 51787917826 (`25cf84a`, 12-25,
+      first green on the reset tip — run-wallet fix working as designed),
+      51945651028 (`fbcbc4b`, 12-26), 52108036610 (`d03b1bb`, 12-27),
+      52322990644 (`af7a313`, 12-28, fire drifted three hours late but ran),
+      52539225112 (`ae616ed`, 12-29). The streak survived the rotation-drill
+      funding race (reset 12-24, run 51589897968 on `d3b4056`): the same-sender
+      address-balance reservation race was fixed by the deterministic
+      run-wallet derivation, deficit-based funding with execution-status
+      verification, and the refill-slack resize.
       reservations stack (the 12-24 02:11 push run 51489216989 shows the
       validator-side shape: "Invalid withdraw reservation ... requires
       18.35 SUI but only 18.34 available", non-retriable; the 12:58 scheduled
