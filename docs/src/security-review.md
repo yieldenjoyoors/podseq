@@ -196,13 +196,52 @@ Attack surface: claim/timelock races, grace-window abuse after key loss,
 OpsCap minting for the wrong object, entombment skipped on a deployment, and
 the header-carries-key reasoning itself — the one place where full-node
 verification trusts a sequencer-supplied value, and only because the
-signature commits to it. A reviewer should try to break that chain.
+signature commits to it.
+
+**Reviewed 2026-12-30.** The attack: the carried key is sequencer-supplied,
+so a reviewer tries to make a full node accept a block under a key the chain
+never authorized. What held: the signing message commits to the carried key
+(a swapped-in key fails the signature check), the anchor is fail-closed on
+every miss (unknown key, missing rotation state, degraded feed read all
+reject), unsigned blocks are rejected outright, and there is no
+cross-interpretation ambiguity in the keyless/keyed signing-message split
+(keyed messages are a strict superset; neither can stand in for the other).
+What broke — a liveness finding, fail-closed: the anchor reads the signer
+set *at the clock's now* (`accepted_block_signers`: authority plus the
+previous authority inside its grace window), and `RotationState` keeps no
+history. Once a key's grace expires one rotation later, blocks from its era
+can never satisfy the anchor again, and the settled-DA sync verified every
+height against it — so a full node joining after two rotations (or resuming
+more than one grace window behind) stalled permanently at the first
+middle-era height. The static pin covers only the era of the key it names,
+so a config repoint cannot paper over it. The scheduled chain never hit this
+because every e2e run deploys a fresh package; a long-lived chain (the soak,
+mainnet) accumulates rotations. Fix (same day): the anchor is now
+path-scoped (`AnchorMode`). Settled DA heights verify the signature under
+the carried key but treat the chain anchor as attribution — a miss (or a
+degraded read) logs the key and continues, because the height's
+authorization comes from `settle` committing its blob id under `SettlerCap`,
+not from the header signature. Unsettled p2p announces keep the strict
+anchor: peers are not the finalization authority, and a key outside the
+current signer set has no business announcing unsettled heights. Declined
+alternative: a signer-history table in `RotationState` (a package upgrade)
+would restore strict settled-era anchoring, but `settle` already authorizes
+the blob content, so the added state buys nothing the settled path needs.
+Residual: a stolen key that has fully rotated out can no longer produce
+accepted blocks anywhere (strict p2p anchor), and its signature on a
+*settled* height now surfaces as an attribution warning rather than a
+rejection — the state-root comparison still gates that height's content.
 
 Verified by: the `rotation_state_machine` fuzz target (every old-key/new-key
 interleaving is a valid sequential history or a clean abort), two live
-rotation cycles on testnet (2026-11-14), and the scheduled full-stack
+rotation cycles on testnet (2026-11-14), the scheduled full-stack
 rotation drill, which requires settlement to continue under the swapped key
-and the full node to apply post-swap heights with no config repoint.
+and the full node to apply post-swap heights with no config repoint, and the
+anchor unit tests — including the settled/p2p split: a settled height from
+an expired signer era still verifies, the same announce over p2p is
+rejected, a bad signature under the carried key rejects in both modes, and
+a degraded anchor read fails a strict height without failing a settled one
+(2026-12-30 review chunk).
 
 ### Sequencer crash paths (K2)
 
@@ -285,7 +324,11 @@ Invariants:
   p2p block is skipped (peers are not the finalization authority); a
   rejected settled block latches, because re-fetch returns the same bytes.
 - Carried block-signing keys anchor to the chain-published rotation state
-  (see the custody surface).
+  (see the custody surface). The anchor is path-scoped: settled DA heights
+  verify the signature under the carried key and log the anchor's verdict
+  (attribution), unsettled p2p announces are rejected on an anchor miss
+  (gating). A settled height from an expired signer era syncs; the same
+  block arriving over p2p does not.
 
 Attack surface: monitor races around settle (the snapshot consistency
 window), margin math (1-second monitor margin vs ten-minute on-chain

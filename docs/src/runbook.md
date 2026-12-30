@@ -119,8 +119,15 @@ key it names. Two ordering rules:
 - The pinned key must be the key that held the authority before the first
   rotation the node follows; a full node joining later pins whichever key
   is currently the authority. `sui.settlement_package_id` must be set —
-  without it the node cannot anchor a carried key and rejects blocks that
-  carry a non-configured one.
+  without it the node rejects p2p announces that carry a non-configured
+  key, and settled heights only warn that their carried keys cannot be
+  anchored.
+- The anchor gates unsettled p2p announces but only attributes settled
+  heights: a settled height signed by an expired earlier era (two or more
+  rotations back) still syncs, with the anchor's verdict in the log.
+  `RotationState` keeps no signer history, so the chain cannot strictly
+  anchor past eras — the settled blob id committed by `settle` is the
+  authorization for those heights.
 
 ### Upgrading the Move package
 
