@@ -53,6 +53,29 @@ const MINT_GAS_LIMIT: u64 = 120_000;
 /// Gas limit for a `createBridge` transaction.
 const CREATE_BRIDGE_GAS_LIMIT: u64 = 3_000_000;
 
+/// Env var the relayer-kill drill sets to arm the fault injector: when it
+/// parses as the L2 burn nonce currently being released, the process exits
+/// after the Sui release confirms but before the withdrawal cursor persists —
+/// the exact crash interleaving the restart must recover from.
+const CRASH_WITHDRAW_NONCE_ENV: &str = "PODSEQ_BRIDGE_CRASH_WITHDRAW_NONCE";
+
+/// Marker file (next to the cursor file) that disarms the injector: the drill
+/// copies it into the stopped container before restarting, so the restart's
+/// replay release runs to completion instead of crashing again.
+const CRASH_DISARM_MARKER: &str = "bridge_drill_disarm";
+
+/// Parses the drill's crash target from its env value. Anything but an
+/// unsigned decimal leaves the injector unarmed.
+fn parse_crash_withdraw_nonce(raw: Option<&str>) -> Option<u64> {
+    raw.and_then(|s| s.trim().parse().ok())
+}
+
+/// The crash decision: only an armed, matching nonce inside the release
+/// window, and only while the drill has not disarmed the injector.
+fn should_crash_in_release_window(target: Option<u64>, nonce: u64, disarmed: bool) -> bool {
+    target == Some(nonce) && !disarmed
+}
+
 // Minimal L2 interfaces for the functions the relayer calls.
 alloy_sol_types::sol! {
     #[derive(Debug)]
@@ -164,6 +187,9 @@ pub struct BridgeRelayer {
     tokens: Mutex<TokenRegistry>,
     cursors: Arc<Mutex<Cursors>>,
     cursors_path: PathBuf,
+    /// Relayer-kill drill: the L2 burn nonce whose release crashes the
+    /// process inside the release/persist window (`None` = unarmed).
+    crash_on_withdraw_nonce: Option<u64>,
     metrics: Arc<crate::metrics::PodseqMetrics>,
     /// The active-package pointer follower; `None` keeps the configured
     /// package id (follow disabled or an id missing).
@@ -248,6 +274,22 @@ impl BridgeRelayer {
         let tokens =
             restore_token_registry(&http, l2_rpc, factory, &mut cursors, &cursors_path).await?;
 
+        let crash_raw = std::env::var(CRASH_WITHDRAW_NONCE_ENV).ok();
+        let crash_on_withdraw_nonce = parse_crash_withdraw_nonce(crash_raw.as_deref());
+        match (&crash_raw, crash_on_withdraw_nonce) {
+            (Some(_), Some(nonce)) => info!(
+                nonce,
+                env = CRASH_WITHDRAW_NONCE_ENV,
+                "bridge: relayer-kill drill injector armed"
+            ),
+            (Some(raw), None) => warn!(
+                value = raw,
+                env = CRASH_WITHDRAW_NONCE_ENV,
+                "bridge: drill env var is not a u64; injector left unarmed"
+            ),
+            (None, _) => {}
+        }
+
         Ok(Self {
             http,
             sui_rpc: sui_rpc.to_string(),
@@ -264,6 +306,7 @@ impl BridgeRelayer {
             tokens: Mutex::new(tokens),
             cursors: Arc::new(Mutex::new(cursors)),
             cursors_path,
+            crash_on_withdraw_nonce,
             metrics,
             pointer_follow,
         })
@@ -575,6 +618,27 @@ impl BridgeRelayer {
             "bridge: withdrawal released on Sui"
         );
         self.metrics.bridge_withdrawals_total.inc();
+        // Relayer-kill drill seam: crash exactly inside the release/persist
+        // window (release confirmed on Sui, withdrawal cursor not yet
+        // persisted) so a restart must replay the release against the Move
+        // `processed_withdrawals` guard. The drill disarms this by copying
+        // the marker file into the stopped container before restarting.
+        if should_crash_in_release_window(
+            self.crash_on_withdraw_nonce,
+            parsed.nonce,
+            self.cursors_path
+                .parent()
+                .unwrap_or(Path::new("."))
+                .join(CRASH_DISARM_MARKER)
+                .exists(),
+        ) {
+            warn!(
+                nonce = parsed.nonce,
+                "bridge drill: release confirmed with the cursor unpersisted; \
+                 crashing the process for the relayer-kill drill"
+            );
+            std::process::exit(70);
+        }
         Ok(())
     }
 }
@@ -1807,6 +1871,36 @@ mod tests {
     #[test]
     fn decode_abi_address_rejects_short_buffer() {
         assert!(decode_abi_address(&[0u8; 19]).is_err());
+    }
+
+    // ---------- relayer-kill drill fault injector ----------
+
+    #[test]
+    fn crash_nonce_parse_accepts_only_unsigned_decimal() {
+        assert_eq!(parse_crash_withdraw_nonce(None), None);
+        assert_eq!(parse_crash_withdraw_nonce(Some("2")), Some(2));
+        assert_eq!(parse_crash_withdraw_nonce(Some(" 3 ")), Some(3));
+        assert_eq!(parse_crash_withdraw_nonce(Some("")), None);
+        assert_eq!(parse_crash_withdraw_nonce(Some("abc")), None);
+        assert_eq!(parse_crash_withdraw_nonce(Some("-1")), None);
+        // u64 overflow must not panic into Some.
+        assert_eq!(
+            parse_crash_withdraw_nonce(Some("18446744073709551616")),
+            None
+        );
+    }
+
+    #[test]
+    fn crash_window_gate_fires_only_armed_matching_and_not_disarmed() {
+        let armed = Some(2);
+        assert!(should_crash_in_release_window(armed, 2, false));
+        // Disarmed: the restart's replay release must run to completion.
+        assert!(!should_crash_in_release_window(armed, 2, true));
+        // Other nonces release normally.
+        assert!(!should_crash_in_release_window(armed, 1, false));
+        assert!(!should_crash_in_release_window(armed, 3, false));
+        // Unarmed injector never fires.
+        assert!(!should_crash_in_release_window(None, 2, false));
     }
 
     // ---------- cursor persistence crash windows ----------

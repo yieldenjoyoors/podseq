@@ -121,9 +121,17 @@ torn or hand-corrupted file moves aside as `bridge_cursors.corrupt` with
 the rewind logged, and the Move tests pin the release window the
 `processed_withdrawals` table exists for (replay no-op per
 `(coin_type, l2_nonce)`, key independence across coin types sharing an L2
-nonce, the over-reserve abort). What stays live-only: no drill kills a
-relayer between the Sui release and the cursor persist on a running stack;
-the unit tests replay each interleaving's halves instead.
+nonce, the over-reserve abort). The release/persist interleaving itself is
+drilled live (2026-12-31): the relayer-kill drill arms a fault injector
+(`PODSEQ_BRIDGE_CRASH_WITHDRAW_NONCE`, disarmed by a marker file the drill
+copies into the stopped container before restarting) that exits the
+process after a release confirms on Sui but before the withdrawal cursor
+persists, then requires the restarted relayer to replay the release as a
+`processed_withdrawals` no-op — `withdraw_nonce` and the recipient's SUI
+balance stay at exactly-once — advance the cursor past the burn log,
+resume settlement, and relay a fresh withdrawal end to end. The drill
+lives in the full-stack test (`e2e/tests/full_stack.rs`), riding every
+scheduled run; lifting it into the soak cadence is a follow-up.
 
 ### Exit queue (the escape path)
 
@@ -378,9 +386,12 @@ and the mainnet plan:
   procedure must pin the CLI release to the network's protocol version.
 - The bridge vault's crash-recovery interleavings (double-release
   idempotency, cursor desync) are unit-tested, including the cursor file's
-  torn-write recovery and the release replay window; no live drill kills
-  the relayer inside that window, so the interleavings remain unproven on
-  a running stack.
+  torn-write recovery and the release replay window; the live drill now
+  covers the release/persist window itself (2026-12-31, see the bridge
+  surface), riding every scheduled run. Not yet drilled: a kill between
+  the L2 mint confirmation and the deposit cursor persist — the mint-side
+  replay guard (`lastMintedDepositNonce`) makes the restart resync instead
+  of re-sending, unit-tested only.
 - The rotation and inclusion-window widening timelock staging paths are
   fuzzed and unit-tested; only the immediate narrowing is drilled live.
 

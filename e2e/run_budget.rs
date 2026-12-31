@@ -46,9 +46,11 @@ pub const SETTLE_BUDGET_MIST: u64 = 4_549_545;
 pub const RUN_SETTLES: u64 = 500;
 
 /// The drill legs the run exercises beyond settling, from the live bench:
-/// deposit + withdraw relay, forced-tx submit, window narrow, exit request
-/// + redeem + skip valve (~0.02 SUI measured; doubled as headroom).
-pub const DRILL_LEGS_BUDGET_MIST: u64 = 40_000_000;
+/// deposit and withdraw relay, forced-tx submit, window narrow, exit request,
+/// redeem, skip valve (~0.02 SUI measured; doubled as headroom), plus the
+/// relayer-kill drill's two deposit-to-burn rounds and their releases
+/// (2026-12-31, ~0.03 SUI measured against the per-tx floor).
+pub const DRILL_LEGS_BUDGET_MIST: u64 = 80_000_000;
 
 /// Margin over the computed course: latency spikes add settles and the
 /// faucet occasionally pays a round late.

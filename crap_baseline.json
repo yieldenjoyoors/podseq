@@ -461,161 +461,161 @@
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "BridgeRelayer::ensure_token",
-      "line": 401,
+      "line": 444,
       "cyclomatic": 8.0,
       "coverage": 0.0,
       "crap": 72.0,
       "uncovered": [
         {
-          "start": 401,
-          "end": 437
+          "start": 444,
+          "end": 480
         }
       ]
     },
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "BridgeRelayer::fmt",
-      "line": 174,
+      "line": 200,
       "cyclomatic": 1.0,
       "coverage": 0.0,
       "crap": 2.0,
       "uncovered": [
         {
-          "start": 174,
-          "end": 179
+          "start": 200,
+          "end": 205
         }
       ]
     },
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "BridgeRelayer::follow_active_package",
-      "line": 313,
+      "line": 356,
       "cyclomatic": 4.0,
       "coverage": 0.0,
       "crap": 20.0,
       "uncovered": [
         {
-          "start": 313,
-          "end": 339
+          "start": 356,
+          "end": 382
         }
       ]
     },
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "BridgeRelayer::mint_on_l2",
-      "line": 442,
+      "line": 485,
       "cyclomatic": 4.0,
       "coverage": 0.0,
       "crap": 20.0,
       "uncovered": [
         {
-          "start": 442,
-          "end": 463
+          "start": 485,
+          "end": 506
         }
       ]
     },
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "BridgeRelayer::new",
-      "line": 190,
-      "cyclomatic": 10.0,
+      "line": 216,
+      "cyclomatic": 13.0,
       "coverage": 0.0,
-      "crap": 110.0,
+      "crap": 182.0,
       "uncovered": [
         {
-          "start": 190,
-          "end": 270
+          "start": 216,
+          "end": 313
         }
       ]
     },
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "BridgeRelayer::process_withdrawal_log",
-      "line": 551,
-      "cyclomatic": 7.0,
+      "line": 594,
+      "cyclomatic": 8.0,
       "coverage": 0.0,
-      "crap": 56.0,
+      "crap": 72.0,
       "uncovered": [
         {
-          "start": 551,
-          "end": 579
+          "start": 594,
+          "end": 643
         }
       ]
     },
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "BridgeRelayer::relay_deposits",
-      "line": 345,
+      "line": 388,
       "cyclomatic": 13.0,
       "coverage": 0.0,
       "crap": 182.0,
       "uncovered": [
         {
-          "start": 345,
-          "end": 396
+          "start": 388,
+          "end": 439
         }
       ]
     },
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "BridgeRelayer::relay_withdrawals",
-      "line": 504,
+      "line": 547,
       "cyclomatic": 8.0,
       "coverage": 0.0,
       "crap": 72.0,
       "uncovered": [
         {
-          "start": 504,
-          "end": 547
+          "start": 547,
+          "end": 590
         }
       ]
     },
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "BridgeRelayer::run",
-      "line": 279,
+      "line": 322,
       "cyclomatic": 5.0,
       "coverage": 0.0,
       "crap": 30.0,
       "uncovered": [
         {
-          "start": 279,
-          "end": 307
+          "start": 322,
+          "end": 350
         }
       ]
     },
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "BridgeRelayer::send_l2_tx",
-      "line": 466,
+      "line": 509,
       "cyclomatic": 3.0,
       "coverage": 0.0,
       "crap": 12.0,
       "uncovered": [
         {
-          "start": 466,
-          "end": 499
+          "start": 509,
+          "end": 542
         }
       ]
     },
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "BridgeRelayer::sui_bridge_handle",
-      "line": 274,
+      "line": 317,
       "cyclomatic": 1.0,
       "coverage": 0.0,
       "crap": 2.0,
       "uncovered": [
         {
-          "start": 274,
-          "end": 276
+          "start": 317,
+          "end": 319
         }
       ]
     },
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "TokenRegistry::addresses",
-      "line": 118,
+      "line": 141,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -623,7 +623,7 @@
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "TokenRegistry::coin_for",
-      "line": 114,
+      "line": 137,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -631,7 +631,7 @@
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "TokenRegistry::from_snapshot",
-      "line": 136,
+      "line": 159,
       "cyclomatic": 4.0,
       "coverage": 100.0,
       "crap": 4.0
@@ -639,7 +639,7 @@
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "TokenRegistry::insert",
-      "line": 100,
+      "line": 123,
       "cyclomatic": 3.0,
       "coverage": 100.0,
       "crap": 3.0
@@ -647,7 +647,7 @@
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "TokenRegistry::len",
-      "line": 122,
+      "line": 145,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -655,7 +655,7 @@
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "TokenRegistry::snapshot",
-      "line": 127,
+      "line": 150,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -663,7 +663,7 @@
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "TokenRegistry::token_for",
-      "line": 110,
+      "line": 133,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -671,21 +671,21 @@
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "absorb_creations",
-      "line": 746,
+      "line": 810,
       "cyclomatic": 8.0,
       "coverage": 0.0,
       "crap": 72.0,
       "uncovered": [
         {
-          "start": 746,
-          "end": 780
+          "start": 810,
+          "end": 844
         }
       ]
     },
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "coin_type_tag",
-      "line": 721,
+      "line": 785,
       "cyclomatic": 2.0,
       "coverage": 100.0,
       "crap": 2.0
@@ -693,21 +693,21 @@
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "create_bridge_calldata",
-      "line": 599,
+      "line": 663,
       "cyclomatic": 1.0,
       "coverage": 0.0,
       "crap": 2.0,
       "uncovered": [
         {
-          "start": 599,
-          "end": 606
+          "start": 663,
+          "end": 670
         }
       ]
     },
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "decode_abi_address",
-      "line": 1159,
+      "line": 1223,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -715,7 +715,7 @@
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "decode_first_abi_string",
-      "line": 672,
+      "line": 736,
       "cyclomatic": 2.0,
       "coverage": 100.0,
       "crap": 2.0
@@ -723,7 +723,7 @@
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "decode_word_address",
-      "line": 691,
+      "line": 755,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -731,7 +731,7 @@
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "derive_token_metadata",
-      "line": 734,
+      "line": 798,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -739,105 +739,105 @@
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "ensure_receipt_success",
-      "line": 1070,
+      "line": 1134,
       "cyclomatic": 2.0,
       "coverage": 0.0,
       "crap": 6.0,
       "uncovered": [
         {
-          "start": 1070,
-          "end": 1079
+          "start": 1134,
+          "end": 1143
         }
       ]
     },
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "eth_block_number",
-      "line": 884,
+      "line": 948,
       "cyclomatic": 2.0,
       "coverage": 0.0,
       "crap": 6.0,
       "uncovered": [
         {
-          "start": 884,
-          "end": 892
+          "start": 948,
+          "end": 956
         }
       ]
     },
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "eth_call",
-      "line": 1093,
+      "line": 1157,
       "cyclomatic": 2.0,
       "coverage": 0.0,
       "crap": 6.0,
       "uncovered": [
         {
-          "start": 1093,
-          "end": 1103
+          "start": 1157,
+          "end": 1167
         }
       ]
     },
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "eth_call_address",
-      "line": 1147,
+      "line": 1211,
       "cyclomatic": 2.0,
       "coverage": 0.0,
       "crap": 6.0,
       "uncovered": [
         {
-          "start": 1147,
-          "end": 1155
+          "start": 1211,
+          "end": 1219
         }
       ]
     },
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "eth_call_bool",
-      "line": 1118,
+      "line": 1182,
       "cyclomatic": 2.0,
       "coverage": 0.0,
       "crap": 6.0,
       "uncovered": [
         {
-          "start": 1118,
-          "end": 1126
+          "start": 1182,
+          "end": 1190
         }
       ]
     },
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "eth_call_request",
-      "line": 1128,
+      "line": 1192,
       "cyclomatic": 1.0,
       "coverage": 0.0,
       "crap": 2.0,
       "uncovered": [
         {
-          "start": 1128,
-          "end": 1133
+          "start": 1192,
+          "end": 1197
         }
       ]
     },
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "eth_call_u64",
-      "line": 1105,
+      "line": 1169,
       "cyclomatic": 2.0,
       "coverage": 0.0,
       "crap": 6.0,
       "uncovered": [
         {
-          "start": 1105,
-          "end": 1116
+          "start": 1169,
+          "end": 1180
         }
       ]
     },
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "eth_chain_id",
-      "line": 896,
+      "line": 960,
       "cyclomatic": 2.0,
       "coverage": 100.0,
       "crap": 2.0
@@ -845,7 +845,7 @@
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "eth_gas_price",
-      "line": 921,
+      "line": 985,
       "cyclomatic": 2.0,
       "coverage": 100.0,
       "crap": 2.0
@@ -853,35 +853,35 @@
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "eth_get_code",
-      "line": 1137,
+      "line": 1201,
       "cyclomatic": 2.0,
       "coverage": 0.0,
       "crap": 6.0,
       "uncovered": [
         {
-          "start": 1137,
-          "end": 1144
+          "start": 1201,
+          "end": 1208
         }
       ]
     },
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "eth_get_logs",
-      "line": 857,
+      "line": 921,
       "cyclomatic": 1.0,
       "coverage": 0.0,
       "crap": 2.0,
       "uncovered": [
         {
-          "start": 857,
-          "end": 882
+          "start": 921,
+          "end": 946
         }
       ]
     },
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "eth_get_transaction_count",
-      "line": 906,
+      "line": 970,
       "cyclomatic": 2.0,
       "coverage": 100.0,
       "crap": 2.0
@@ -889,35 +889,35 @@
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "eth_mint_cursor",
-      "line": 1019,
+      "line": 1083,
       "cyclomatic": 2.0,
       "coverage": 0.0,
       "crap": 6.0,
       "uncovered": [
         {
-          "start": 1019,
-          "end": 1030
+          "start": 1083,
+          "end": 1094
         }
       ]
     },
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "eth_send_raw_transaction",
-      "line": 949,
+      "line": 1013,
       "cyclomatic": 2.0,
       "coverage": 0.0,
       "crap": 6.0,
       "uncovered": [
         {
-          "start": 949,
-          "end": 963
+          "start": 1013,
+          "end": 1027
         }
       ]
     },
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "hex_to_fixed32",
-      "line": 651,
+      "line": 715,
       "cyclomatic": 2.0,
       "coverage": 100.0,
       "crap": 2.0
@@ -925,21 +925,25 @@
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "load_cursors",
-      "line": 1430,
-      "cyclomatic": 5.0,
-      "coverage": 0.0,
-      "crap": 30.0,
+      "line": 1501,
+      "cyclomatic": 6.0,
+      "coverage": 83.33333333333334,
+      "crap": 6.166666666666666,
       "uncovered": [
         {
-          "start": 1430,
-          "end": 1441
+          "start": 1514,
+          "end": 1516
+        },
+        {
+          "start": 1520,
+          "end": 1520
         }
       ]
     },
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "load_evm_signer",
-      "line": 935,
+      "line": 999,
       "cyclomatic": 3.0,
       "coverage": 100.0,
       "crap": 3.0
@@ -947,7 +951,7 @@
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "log_data_u64",
-      "line": 643,
+      "line": 707,
       "cyclomatic": 2.0,
       "coverage": 100.0,
       "crap": 2.0
@@ -955,7 +959,7 @@
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "mint_calldata",
-      "line": 587,
+      "line": 651,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -963,7 +967,7 @@
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "normalize_coin_type",
-      "line": 712,
+      "line": 776,
       "cyclomatic": 2.0,
       "coverage": 100.0,
       "crap": 2.0
@@ -971,15 +975,23 @@
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "parse_bridge_created_log",
-      "line": 661,
+      "line": 725,
       "cyclomatic": 7.0,
       "coverage": 100.0,
       "crap": 7.0
     },
     {
       "file": "./crates/node/src/bridge.rs",
+      "function": "parse_crash_withdraw_nonce",
+      "line": 69,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/node/src/bridge.rs",
       "function": "parse_hex_qty",
-      "line": 1254,
+      "line": 1318,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -987,7 +999,7 @@
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "parse_log_address",
-      "line": 726,
+      "line": 790,
       "cyclomatic": 2.0,
       "coverage": 100.0,
       "crap": 2.0
@@ -995,7 +1007,7 @@
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "parse_struct_tag_flexible",
-      "line": 699,
+      "line": 763,
       "cyclomatic": 2.0,
       "coverage": 100.0,
       "crap": 2.0
@@ -1003,7 +1015,7 @@
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "parse_withdrawal_log",
-      "line": 622,
+      "line": 686,
       "cyclomatic": 6.0,
       "coverage": 100.0,
       "crap": 6.0
@@ -1011,63 +1023,71 @@
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "persist_cursors",
-      "line": 1443,
-      "cyclomatic": 2.0,
-      "coverage": 0.0,
-      "crap": 6.0,
+      "line": 1531,
+      "cyclomatic": 3.0,
+      "coverage": 61.53846153846154,
+      "crap": 3.512061902594447,
       "uncovered": [
         {
-          "start": 1443,
-          "end": 1450
+          "start": 1533,
+          "end": 1533
+        },
+        {
+          "start": 1537,
+          "end": 1538
+        },
+        {
+          "start": 1541,
+          "end": 1542
         }
       ]
     },
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "relay_until_ready",
-      "line": 1303,
+      "line": 1367,
       "cyclomatic": 7.0,
       "coverage": 0.0,
       "crap": 56.0,
       "uncovered": [
         {
-          "start": 1303,
-          "end": 1352
+          "start": 1367,
+          "end": 1416
         }
       ]
     },
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "restore_token_registry",
-      "line": 793,
+      "line": 857,
       "cyclomatic": 11.0,
       "coverage": 0.0,
       "crap": 132.0,
       "uncovered": [
         {
-          "start": 793,
-          "end": 840
+          "start": 857,
+          "end": 904
         }
       ]
     },
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "rpc_call",
-      "line": 1229,
+      "line": 1293,
       "cyclomatic": 4.0,
       "coverage": 95.0,
       "crap": 4.002,
       "uncovered": [
         {
-          "start": 1244,
-          "end": 1244
+          "start": 1308,
+          "end": 1308
         }
       ]
     },
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "selector",
-      "line": 1088,
+      "line": 1152,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -1075,7 +1095,7 @@
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "send_raw_classified",
-      "line": 982,
+      "line": 1046,
       "cyclomatic": 5.0,
       "coverage": 100.0,
       "crap": 5.0
@@ -1083,77 +1103,85 @@
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "setup_relayer",
-      "line": 1359,
+      "line": 1423,
       "cyclomatic": 10.0,
       "coverage": 0.0,
       "crap": 110.0,
       "uncovered": [
         {
-          "start": 1359,
-          "end": 1426
+          "start": 1423,
+          "end": 1490
         }
       ]
     },
     {
       "file": "./crates/node/src/bridge.rs",
+      "function": "should_crash_in_release_window",
+      "line": 75,
+      "cyclomatic": 2.0,
+      "coverage": 100.0,
+      "crap": 2.0
+    },
+    {
+      "file": "./crates/node/src/bridge.rs",
       "function": "spawn",
-      "line": 1269,
+      "line": 1333,
       "cyclomatic": 2.0,
       "coverage": 0.0,
       "crap": 6.0,
       "uncovered": [
         {
-          "start": 1269,
-          "end": 1296
+          "start": 1333,
+          "end": 1360
         }
       ]
     },
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "verify_l2_bridge_factory",
-      "line": 1170,
+      "line": 1234,
       "cyclomatic": 10.0,
       "coverage": 0.0,
       "crap": 110.0,
       "uncovered": [
         {
-          "start": 1170,
-          "end": 1215
+          "start": 1234,
+          "end": 1279
         }
       ]
     },
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "wait_for_receipt",
-      "line": 1033,
+      "line": 1097,
       "cyclomatic": 5.0,
       "coverage": 0.0,
       "crap": 30.0,
       "uncovered": [
         {
-          "start": 1033,
-          "end": 1056
+          "start": 1097,
+          "end": 1120
         }
       ]
     },
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "wait_for_receipt_success",
-      "line": 1060,
+      "line": 1124,
       "cyclomatic": 2.0,
       "coverage": 0.0,
       "crap": 6.0,
       "uncovered": [
         {
-          "start": 1060,
-          "end": 1068
+          "start": 1124,
+          "end": 1132
         }
       ]
     },
     {
       "file": "./crates/node/src/bridge.rs",
       "function": "word_u64",
-      "line": 637,
+      "line": 701,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -1609,35 +1637,35 @@
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "AbortOnDrop::drop",
-      "line": 1219,
+      "line": 1319,
       "cyclomatic": 2.0,
       "coverage": 0.0,
       "crap": 6.0,
       "uncovered": [
         {
-          "start": 1219,
-          "end": 1223
+          "start": 1319,
+          "end": 1323
         }
       ]
     },
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "AdmissionHandle::admit",
-      "line": 1234,
+      "line": 1334,
       "cyclomatic": 1.0,
       "coverage": 0.0,
       "crap": 2.0,
       "uncovered": [
         {
-          "start": 1234,
-          "end": 1236
+          "start": 1334,
+          "end": 1336
         }
       ]
     },
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "BlockGate::latch",
-      "line": 177,
+      "line": 178,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -1645,7 +1673,7 @@
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "BlockGate::latched",
-      "line": 181,
+      "line": 182,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -1653,119 +1681,119 @@
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "Box::state_root_at",
-      "line": 905,
+      "line": 907,
       "cyclomatic": 1.0,
       "coverage": 0.0,
       "crap": 2.0,
       "uncovered": [
         {
-          "start": 905,
-          "end": 910
+          "start": 907,
+          "end": 912
         }
       ]
     },
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "Engine::block_by_number",
-      "line": 84,
+      "line": 85,
       "cyclomatic": 1.0,
       "coverage": 0.0,
       "crap": 2.0,
       "uncovered": [
         {
-          "start": 84,
-          "end": 86
+          "start": 85,
+          "end": 87
         }
       ]
     },
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "Engine::block_number",
-      "line": 61,
+      "line": 62,
       "cyclomatic": 1.0,
       "coverage": 0.0,
       "crap": 2.0,
       "uncovered": [
         {
-          "start": 61,
-          "end": 63
+          "start": 62,
+          "end": 64
         }
       ]
     },
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "Engine::block_state_root",
-      "line": 88,
+      "line": 89,
       "cyclomatic": 1.0,
       "coverage": 0.0,
       "crap": 2.0,
       "uncovered": [
         {
-          "start": 88,
-          "end": 90
+          "start": 89,
+          "end": 91
         }
       ]
     },
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "Engine::current_head",
-      "line": 57,
+      "line": 58,
       "cyclomatic": 1.0,
       "coverage": 0.0,
       "crap": 2.0,
       "uncovered": [
         {
-          "start": 57,
-          "end": 59
+          "start": 58,
+          "end": 60
         }
       ]
     },
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "Engine::fork_choice",
-      "line": 77,
+      "line": 78,
       "cyclomatic": 1.0,
       "coverage": 0.0,
       "crap": 2.0,
       "uncovered": [
         {
-          "start": 77,
-          "end": 82
+          "start": 78,
+          "end": 83
         }
       ]
     },
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "Engine::new_payload",
-      "line": 65,
+      "line": 66,
       "cyclomatic": 1.0,
       "coverage": 0.0,
       "crap": 2.0,
       "uncovered": [
         {
-          "start": 65,
-          "end": 75
+          "start": 66,
+          "end": 76
         }
       ]
     },
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "Engine::state_root_at",
-      "line": 896,
+      "line": 898,
       "cyclomatic": 1.0,
       "coverage": 0.0,
       "crap": 2.0,
       "uncovered": [
         {
-          "start": 896,
-          "end": 901
+          "start": 898,
+          "end": 903
         }
       ]
     },
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "FullNode::apply_and_finalize",
-      "line": 785,
+      "line": 787,
       "cyclomatic": 9.0,
       "coverage": 100.0,
       "crap": 9.0
@@ -1773,7 +1801,7 @@
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "FullNode::apply_block",
-      "line": 684,
+      "line": 686,
       "cyclomatic": 6.0,
       "coverage": 100.0,
       "crap": 6.0
@@ -1781,67 +1809,67 @@
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "FullNode::handle_announced_block",
-      "line": 664,
+      "line": 666,
       "cyclomatic": 5.0,
       "coverage": 77.77777777777779,
       "crap": 5.27434842249657,
       "uncovered": [
         {
-          "start": 667,
-          "end": 667
+          "start": 669,
+          "end": 669
         },
         {
-          "start": 676,
-          "end": 676
+          "start": 678,
+          "end": 678
         }
       ]
     },
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "FullNode::mark_finalized",
-      "line": 741,
+      "line": 743,
       "cyclomatic": 4.0,
       "coverage": 96.55172413793103,
       "crap": 4.000656033457706,
       "uncovered": [
         {
-          "start": 768,
-          "end": 768
+          "start": 770,
+          "end": 770
         }
       ]
     },
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "FullNode::new",
-      "line": 314,
+      "line": 315,
       "cyclomatic": 10.0,
       "coverage": 0.0,
       "crap": 110.0,
       "uncovered": [
         {
-          "start": 314,
-          "end": 413
+          "start": 315,
+          "end": 414
         }
       ]
     },
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "FullNode::poll_p2p",
-      "line": 624,
-      "cyclomatic": 9.0,
+      "line": 625,
+      "cyclomatic": 8.0,
       "coverage": 0.0,
-      "crap": 90.0,
+      "crap": 72.0,
       "uncovered": [
         {
-          "start": 624,
-          "end": 658
+          "start": 625,
+          "end": 660
         }
       ]
     },
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "FullNode::reject",
-      "line": 727,
+      "line": 729,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -1849,42 +1877,42 @@
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "FullNode::run",
-      "line": 416,
+      "line": 417,
       "cyclomatic": 6.0,
       "coverage": 0.0,
       "crap": 42.0,
       "uncovered": [
         {
-          "start": 416,
-          "end": 484
+          "start": 417,
+          "end": 485
         }
       ]
     },
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "FullNode::sync_from_settlement",
-      "line": 486,
+      "line": 487,
       "cyclomatic": 17.0,
       "coverage": 0.0,
       "crap": 306.0,
       "uncovered": [
         {
-          "start": 486,
-          "end": 552
+          "start": 487,
+          "end": 553
         }
       ]
     },
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "FullNode::verify_and_record_state_root",
-      "line": 558,
+      "line": 559,
       "cyclomatic": 7.0,
       "coverage": 0.0,
       "crap": 56.0,
       "uncovered": [
         {
-          "start": 558,
-          "end": 599
+          "start": 559,
+          "end": 600
         }
       ]
     },
@@ -1899,7 +1927,7 @@
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "HaltGate::update",
-      "line": 1351,
+      "line": 1451,
       "cyclomatic": 6.0,
       "coverage": 100.0,
       "crap": 6.0
@@ -1907,7 +1935,7 @@
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "IntegrityGate::admit",
-      "line": 240,
+      "line": 241,
       "cyclomatic": 2.0,
       "coverage": 100.0,
       "crap": 2.0
@@ -1915,7 +1943,7 @@
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "IntegrityGate::new",
-      "line": 202,
+      "line": 203,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -1923,7 +1951,7 @@
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "IntegrityGate::position",
-      "line": 207,
+      "line": 208,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -1931,7 +1959,7 @@
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "IntegrityGate::precheck",
-      "line": 216,
+      "line": 217,
       "cyclomatic": 5.0,
       "coverage": 100.0,
       "crap": 5.0
@@ -1939,7 +1967,7 @@
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "StateRootGate::latch",
-      "line": 985,
+      "line": 987,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -1947,15 +1975,37 @@
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "StateRootGate::latched",
-      "line": 989,
+      "line": 991,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
     },
     {
       "file": "./crates/node/src/full_node.rs",
+      "function": "anchor_settled",
+      "line": 1123,
+      "cyclomatic": 5.0,
+      "coverage": 90.47619047619048,
+      "crap": 5.021595939963287,
+      "uncovered": [
+        {
+          "start": 1159,
+          "end": 1166
+        }
+      ]
+    },
+    {
+      "file": "./crates/node/src/full_node.rs",
+      "function": "anchor_strict",
+      "line": 1186,
+      "cyclomatic": 5.0,
+      "coverage": 100.0,
+      "crap": 5.0
+    },
+    {
+      "file": "./crates/node/src/full_node.rs",
       "function": "bind_payload_to_header",
-      "line": 118,
+      "line": 119,
       "cyclomatic": 4.0,
       "coverage": 100.0,
       "crap": 4.0
@@ -1963,21 +2013,21 @@
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "build_admission",
-      "line": 1259,
+      "line": 1359,
       "cyclomatic": 2.0,
       "coverage": 0.0,
       "crap": 6.0,
       "uncovered": [
         {
-          "start": 1259,
-          "end": 1288
+          "start": 1359,
+          "end": 1388
         }
       ]
     },
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "build_deadline_monitor",
-      "line": 855,
+      "line": 857,
       "cyclomatic": 4.0,
       "coverage": 100.0,
       "crap": 4.0
@@ -1985,7 +2035,7 @@
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "build_signer_feed",
-      "line": 1160,
+      "line": 1260,
       "cyclomatic": 4.0,
       "coverage": 100.0,
       "crap": 4.0
@@ -1993,7 +2043,7 @@
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "build_state_root_reader",
-      "line": 1020,
+      "line": 1022,
       "cyclomatic": 4.0,
       "coverage": 100.0,
       "crap": 4.0
@@ -2001,7 +2051,7 @@
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "deadline_overdue_seconds",
-      "line": 1306,
+      "line": 1406,
       "cyclomatic": 3.0,
       "coverage": 100.0,
       "crap": 3.0
@@ -2009,7 +2059,7 @@
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "deadline_status_code",
-      "line": 1293,
+      "line": 1393,
       "cyclomatic": 5.0,
       "coverage": 100.0,
       "crap": 5.0
@@ -2017,7 +2067,7 @@
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "execution_verdict",
-      "line": 142,
+      "line": 143,
       "cyclomatic": 5.0,
       "coverage": 100.0,
       "crap": 5.0
@@ -2025,21 +2075,21 @@
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "parse_forkchoice",
-      "line": 832,
+      "line": 834,
       "cyclomatic": 4.0,
       "coverage": 0.0,
       "crap": 20.0,
       "uncovered": [
         {
-          "start": 832,
-          "end": 849
+          "start": 834,
+          "end": 851
         }
       ]
     },
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "poll_admission",
-      "line": 1242,
+      "line": 1342,
       "cyclomatic": 3.0,
       "coverage": 100.0,
       "crap": 3.0
@@ -2047,7 +2097,7 @@
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "record_deadline",
-      "line": 1318,
+      "line": 1418,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -2055,7 +2105,7 @@
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "record_state_root",
-      "line": 1005,
+      "line": 1007,
       "cyclomatic": 2.0,
       "coverage": 100.0,
       "crap": 2.0
@@ -2063,21 +2113,21 @@
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "spawn_admission_poll",
-      "line": 1192,
+      "line": 1292,
       "cyclomatic": 1.0,
       "coverage": 0.0,
       "crap": 2.0,
       "uncovered": [
         {
-          "start": 1192,
-          "end": 1213
+          "start": 1292,
+          "end": 1313
         }
       ]
     },
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "state_root_status_code",
-      "line": 995,
+      "line": 997,
       "cyclomatic": 5.0,
       "coverage": 100.0,
       "crap": 5.0
@@ -2085,21 +2135,21 @@
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "unix_now_ms",
-      "line": 1330,
+      "line": 1430,
       "cyclomatic": 1.0,
       "coverage": 0.0,
       "crap": 2.0,
       "uncovered": [
         {
-          "start": 1330,
-          "end": 1335
+          "start": 1430,
+          "end": 1435
         }
       ]
     },
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "verify_settled_root",
-      "line": 948,
+      "line": 950,
       "cyclomatic": 8.0,
       "coverage": 100.0,
       "crap": 8.0
@@ -2107,28 +2157,22 @@
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "verify_signature_anchored",
-      "line": 1066,
-      "cyclomatic": 9.0,
-      "coverage": 97.14285714285714,
-      "crap": 9.001889212827988,
-      "uncovered": [
-        {
-          "start": 1096,
-          "end": 1096
-        }
-      ]
+      "line": 1085,
+      "cyclomatic": 6.0,
+      "coverage": 100.0,
+      "crap": 6.0
     },
     {
       "file": "./crates/node/src/full_node.rs",
       "function": "verify_with",
-      "line": 1144,
+      "line": 1244,
       "cyclomatic": 2.0,
       "coverage": 80.0,
       "crap": 2.032,
       "uncovered": [
         {
-          "start": 1149,
-          "end": 1150
+          "start": 1249,
+          "end": 1250
         }
       ]
     },
@@ -7729,15 +7773,31 @@
     {
       "file": "./e2e/lib.rs",
       "function": "FullStack::config_path",
-      "line": 756,
+      "line": 760,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
     },
     {
       "file": "./e2e/lib.rs",
+      "function": "FullStack::copy_podseq_file_in",
+      "line": 947,
+      "cyclomatic": 3.0,
+      "coverage": null,
+      "crap": 12.0
+    },
+    {
+      "file": "./e2e/lib.rs",
+      "function": "FullStack::copy_podseq_file_out",
+      "line": 918,
+      "cyclomatic": 3.0,
+      "coverage": null,
+      "crap": 12.0
+    },
+    {
+      "file": "./e2e/lib.rs",
       "function": "FullStack::drop",
-      "line": 1050,
+      "line": 1112,
       "cyclomatic": 2.0,
       "coverage": null,
       "crap": 6.0
@@ -7745,7 +7805,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "FullStack::dump_logs",
-      "line": 1023,
+      "line": 1085,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -7753,7 +7813,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "FullStack::evidence_text",
-      "line": 1034,
+      "line": 1096,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -7761,7 +7821,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "FullStack::extract_from_log",
-      "line": 977,
+      "line": 1039,
       "cyclomatic": 6.0,
       "coverage": null,
       "crap": 42.0
@@ -7769,7 +7829,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "FullStack::full_node_metrics_url",
-      "line": 912,
+      "line": 974,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -7777,7 +7837,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "FullStack::halt_drill_logs",
-      "line": 917,
+      "line": 979,
       "cyclomatic": 3.0,
       "coverage": null,
       "crap": 12.0
@@ -7785,7 +7845,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "FullStack::note_phase",
-      "line": 1029,
+      "line": 1091,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -7793,7 +7853,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "FullStack::podseq_exited",
-      "line": 817,
+      "line": 821,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -7801,7 +7861,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "FullStack::podseq_state",
-      "line": 782,
+      "line": 786,
       "cyclomatic": 6.0,
       "coverage": null,
       "crap": 42.0
@@ -7809,7 +7869,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "FullStack::ports",
-      "line": 745,
+      "line": 749,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -7817,7 +7877,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "FullStack::project_name",
-      "line": 1015,
+      "line": 1077,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -7825,7 +7885,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "FullStack::prometheus_url",
-      "line": 880,
+      "line": 884,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -7833,7 +7893,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "FullStack::read_config_string",
-      "line": 774,
+      "line": 778,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -7841,7 +7901,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "FullStack::relayer_key_path",
-      "line": 761,
+      "line": 765,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -7849,7 +7909,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "FullStack::staged_key_path",
-      "line": 767,
+      "line": 771,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -7865,7 +7925,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "FullStack::start_sequencer",
-      "line": 900,
+      "line": 904,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -7873,7 +7933,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "FullStack::stop_sequencer",
-      "line": 887,
+      "line": 891,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -7881,7 +7941,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "FullStack::up_full_node",
-      "line": 834,
+      "line": 838,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -7889,7 +7949,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "FullStack::up_monitoring",
-      "line": 861,
+      "line": 865,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -7897,7 +7957,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "FullStack::wait_for_log",
-      "line": 945,
+      "line": 1007,
       "cyclomatic": 5.0,
       "coverage": null,
       "crap": 30.0
@@ -7905,7 +7965,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "FullStack::walrus_url",
-      "line": 750,
+      "line": 754,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -7913,7 +7973,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "FullStack::write_full_node_config",
-      "line": 826,
+      "line": 830,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -7921,7 +7981,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "FullStack::write_phase_evidence",
-      "line": 1040,
+      "line": 1102,
       "cyclomatic": 3.0,
       "coverage": null,
       "crap": 12.0
@@ -7929,7 +7989,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "PhaseRecord::summary",
-      "line": 1565,
+      "line": 1627,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -7937,7 +7997,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "PhaseTimer::finish",
-      "line": 1770,
+      "line": 1832,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -7945,7 +8005,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "PhaseTimer::start",
-      "line": 1761,
+      "line": 1823,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -8009,7 +8069,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "abi_word",
-      "line": 1162,
+      "line": 1224,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -8017,7 +8077,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "carried_log_data_matches",
-      "line": 1326,
+      "line": 1388,
       "cyclomatic": 3.0,
       "coverage": null,
       "crap": 12.0
@@ -8025,7 +8085,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "carried_log_entry_matches",
-      "line": 1353,
+      "line": 1415,
       "cyclomatic": 2.0,
       "coverage": null,
       "crap": 6.0
@@ -8065,7 +8125,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "da_leg_summary",
-      "line": 1599,
+      "line": 1661,
       "cyclomatic": 3.0,
       "coverage": null,
       "crap": 12.0
@@ -8073,7 +8133,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "decode_abi_string_at",
-      "line": 1277,
+      "line": 1339,
       "cyclomatic": 2.0,
       "coverage": null,
       "crap": 6.0
@@ -8081,7 +8141,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "decode_revert_string",
-      "line": 1297,
+      "line": 1359,
       "cyclomatic": 3.0,
       "coverage": null,
       "crap": 12.0
@@ -8089,7 +8149,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "dump_compose_logs",
-      "line": 1783,
+      "line": 1845,
       "cyclomatic": 5.0,
       "coverage": null,
       "crap": 30.0
@@ -8097,7 +8157,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "early_failure",
-      "line": 1814,
+      "line": 1876,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -8105,7 +8165,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "early_failure_with",
-      "line": 1823,
+      "line": 1885,
       "cyclomatic": 4.0,
       "coverage": null,
       "crap": 20.0
@@ -8113,7 +8173,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "encode_adopt_bridge",
-      "line": 1215,
+      "line": 1277,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -8121,7 +8181,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "encode_bridge_initialize",
-      "line": 1190,
+      "line": 1252,
       "cyclomatic": 2.0,
       "coverage": null,
       "crap": 6.0
@@ -8129,7 +8189,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "encode_create_bridge",
-      "line": 1225,
+      "line": 1287,
       "cyclomatic": 2.0,
       "coverage": null,
       "crap": 6.0
@@ -8137,7 +8197,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "encode_factory_initialize",
-      "line": 1183,
+      "line": 1245,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -8145,7 +8205,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "encode_initiate_withdrawal",
-      "line": 1252,
+      "line": 1314,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -8153,7 +8213,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "encode_mint",
-      "line": 1243,
+      "line": 1305,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -8161,7 +8221,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "eth_balance_of",
-      "line": 1501,
+      "line": 1563,
       "cyclomatic": 3.0,
       "coverage": null,
       "crap": 12.0
@@ -8169,7 +8229,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "eth_block_number",
-      "line": 1404,
+      "line": 1466,
       "cyclomatic": 3.0,
       "coverage": null,
       "crap": 12.0
@@ -8177,7 +8237,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "eth_call_address",
-      "line": 1467,
+      "line": 1529,
       "cyclomatic": 2.0,
       "coverage": null,
       "crap": 6.0
@@ -8185,7 +8245,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "eth_call_bool",
-      "line": 1456,
+      "line": 1518,
       "cyclomatic": 2.0,
       "coverage": null,
       "crap": 6.0
@@ -8193,7 +8253,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "eth_call_raw",
-      "line": 1430,
+      "line": 1492,
       "cyclomatic": 6.0,
       "coverage": null,
       "crap": 42.0
@@ -8201,7 +8261,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "eth_chain_id",
-      "line": 1399,
+      "line": 1461,
       "cyclomatic": 3.0,
       "coverage": null,
       "crap": 12.0
@@ -8209,7 +8269,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "eth_gas_price",
-      "line": 1424,
+      "line": 1486,
       "cyclomatic": 3.0,
       "coverage": null,
       "crap": 12.0
@@ -8217,7 +8277,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "eth_get_code",
-      "line": 1481,
+      "line": 1543,
       "cyclomatic": 6.0,
       "coverage": null,
       "crap": 42.0
@@ -8225,7 +8285,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "eth_get_logs",
-      "line": 1522,
+      "line": 1584,
       "cyclomatic": 5.0,
       "coverage": null,
       "crap": 30.0
@@ -8233,7 +8293,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "eth_get_transaction_count",
-      "line": 1409,
+      "line": 1471,
       "cyclomatic": 3.0,
       "coverage": null,
       "crap": 12.0
@@ -8241,7 +8301,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "failure_annotation",
-      "line": 1843,
+      "line": 1905,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -8249,7 +8309,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "full_node_config_toml",
-      "line": 1702,
+      "line": 1764,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -8257,7 +8317,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "one_string",
-      "line": 1261,
+      "line": 1323,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -8265,7 +8325,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "parse_prom_gauge",
-      "line": 1664,
+      "line": 1726,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -8273,7 +8333,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "phase_summary",
-      "line": 1571,
+      "line": 1633,
       "cyclomatic": 2.0,
       "coverage": null,
       "crap": 6.0
@@ -8289,7 +8349,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "prometheus_scrape_config",
-      "line": 1681,
+      "line": 1743,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -8305,7 +8365,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "push_address",
-      "line": 1176,
+      "line": 1238,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -8313,7 +8373,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "push_string",
-      "line": 1167,
+      "line": 1229,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -8329,7 +8389,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "read_toml_field",
-      "line": 1102,
+      "line": 1164,
       "cyclomatic": 7.0,
       "coverage": null,
       "crap": 56.0
@@ -8337,7 +8397,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "require_docker",
-      "line": 1124,
+      "line": 1186,
       "cyclomatic": 2.0,
       "coverage": null,
       "crap": 6.0
@@ -8345,7 +8405,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "resolve_log_dir",
-      "line": 1617,
+      "line": 1679,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -8353,7 +8413,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "resolve_log_dir_with",
-      "line": 1628,
+      "line": 1690,
       "cyclomatic": 3.0,
       "coverage": null,
       "crap": 12.0
@@ -8361,7 +8421,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "rpc_call",
-      "line": 1378,
+      "line": 1440,
       "cyclomatic": 5.0,
       "coverage": null,
       "crap": 30.0
@@ -8369,7 +8429,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "selector",
-      "line": 1157,
+      "line": 1219,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -8377,7 +8437,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "sui_signer_key",
-      "line": 1083,
+      "line": 1145,
       "cyclomatic": 6.0,
       "coverage": null,
       "crap": 42.0
@@ -8393,7 +8453,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "word_len",
-      "line": 1269,
+      "line": 1331,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -8409,7 +8469,7 @@
     {
       "file": "./e2e/lib.rs",
       "function": "write_evidence",
-      "line": 1641,
+      "line": 1703,
       "cyclomatic": 3.0,
       "coverage": null,
       "crap": 12.0
@@ -8617,7 +8677,7 @@
     {
       "file": "./e2e/run_budget.rs",
       "function": "combined_run_budget_mist",
-      "line": 100,
+      "line": 102,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -8625,7 +8685,7 @@
     {
       "file": "./e2e/run_budget.rs",
       "function": "operator_run_budget_mist",
-      "line": 63,
+      "line": 65,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -8633,7 +8693,7 @@
     {
       "file": "./e2e/run_budget.rs",
       "function": "preflight_refill_rounds",
-      "line": 112,
+      "line": 114,
       "cyclomatic": 2.0,
       "coverage": null,
       "crap": 6.0
@@ -8641,7 +8701,7 @@
     {
       "file": "./e2e/run_budget.rs",
       "function": "refill_helper_args",
-      "line": 124,
+      "line": 126,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -8649,7 +8709,7 @@
     {
       "file": "./e2e/run_budget.rs",
       "function": "walrus_funding_target_mist",
-      "line": 72,
+      "line": 74,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -8857,7 +8917,7 @@
     {
       "file": "./e2e/tests/full_stack.rs",
       "function": "bootstrap_l2_bridge",
-      "line": 1070,
+      "line": 1094,
       "cyclomatic": 6.0,
       "coverage": null,
       "crap": 42.0
@@ -8865,7 +8925,7 @@
     {
       "file": "./e2e/tests/full_stack.rs",
       "function": "build_self_transfer",
-      "line": 832,
+      "line": 856,
       "cyclomatic": 3.0,
       "coverage": null,
       "crap": 12.0
@@ -8873,7 +8933,7 @@
     {
       "file": "./e2e/tests/full_stack.rs",
       "function": "confirm_refilled_balance",
-      "line": 635,
+      "line": 659,
       "cyclomatic": 3.0,
       "coverage": null,
       "crap": 12.0
@@ -8881,7 +8941,7 @@
     {
       "file": "./e2e/tests/full_stack.rs",
       "function": "eth_get_transaction_receipt",
-      "line": 774,
+      "line": 798,
       "cyclomatic": 6.0,
       "coverage": null,
       "crap": 42.0
@@ -8889,7 +8949,7 @@
     {
       "file": "./e2e/tests/full_stack.rs",
       "function": "fetch_blob_retrying",
-      "line": 747,
+      "line": 771,
       "cyclomatic": 8.0,
       "coverage": null,
       "crap": 72.0
@@ -8897,15 +8957,15 @@
     {
       "file": "./e2e/tests/full_stack.rs",
       "function": "full_stack_produces_settles_and_serves_blobs",
-      "line": 67,
-      "cyclomatic": 57.0,
+      "line": 73,
+      "cyclomatic": 58.0,
       "coverage": null,
-      "crap": 3306.0
+      "crap": 3422.0
     },
     {
       "file": "./e2e/tests/full_stack.rs",
       "function": "fund_relayer",
-      "line": 928,
+      "line": 952,
       "cyclomatic": 12.0,
       "coverage": null,
       "crap": 156.0
@@ -8913,15 +8973,15 @@
     {
       "file": "./e2e/tests/full_stack.rs",
       "function": "initiate_withdrawal",
-      "line": 1243,
-      "cyclomatic": 13.0,
+      "line": 1270,
+      "cyclomatic": 14.0,
       "coverage": null,
-      "crap": 182.0
+      "crap": 210.0
     },
     {
       "file": "./e2e/tests/full_stack.rs",
       "function": "load_relayer_signer",
-      "line": 914,
+      "line": 938,
       "cyclomatic": 4.0,
       "coverage": null,
       "crap": 20.0
@@ -8929,7 +8989,7 @@
     {
       "file": "./e2e/tests/full_stack.rs",
       "function": "preflight_sui_balance",
-      "line": 661,
+      "line": 685,
       "cyclomatic": 9.0,
       "coverage": null,
       "crap": 90.0
@@ -8937,7 +8997,7 @@
     {
       "file": "./e2e/tests/full_stack.rs",
       "function": "run_carrier_drill",
-      "line": 507,
+      "line": 531,
       "cyclomatic": 9.0,
       "coverage": null,
       "crap": 90.0
@@ -8945,7 +9005,7 @@
     {
       "file": "./e2e/tests/full_stack.rs",
       "function": "run_forced_inclusion_drill",
-      "line": 444,
+      "line": 468,
       "cyclomatic": 12.0,
       "coverage": null,
       "crap": 156.0
@@ -8953,15 +9013,23 @@
     {
       "file": "./e2e/tests/full_stack.rs",
       "function": "run_refill_helper",
-      "line": 600,
+      "line": 624,
       "cyclomatic": 4.0,
       "coverage": null,
       "crap": 20.0
     },
     {
       "file": "./e2e/tests/full_stack.rs",
+      "function": "run_relayer_crash_drill",
+      "line": 1355,
+      "cyclomatic": 42.0,
+      "coverage": null,
+      "crap": 1806.0
+    },
+    {
+      "file": "./e2e/tests/full_stack.rs",
       "function": "send_contract_tx",
-      "line": 983,
+      "line": 1007,
       "cyclomatic": 16.0,
       "coverage": null,
       "crap": 272.0
@@ -8969,7 +9037,7 @@
     {
       "file": "./e2e/tests/full_stack.rs",
       "function": "send_self_transfer",
-      "line": 802,
+      "line": 826,
       "cyclomatic": 3.0,
       "coverage": null,
       "crap": 12.0
@@ -8977,7 +9045,7 @@
     {
       "file": "./e2e/tests/full_stack.rs",
       "function": "sui_deposit",
-      "line": 1158,
+      "line": 1182,
       "cyclomatic": 15.0,
       "coverage": null,
       "crap": 240.0
@@ -8985,7 +9053,7 @@
     {
       "file": "./e2e/tests/full_stack.rs",
       "function": "sui_signer_key",
-      "line": 922,
+      "line": 946,
       "cyclomatic": 3.0,
       "coverage": null,
       "crap": 12.0
@@ -8993,7 +9061,7 @@
     {
       "file": "./e2e/tests/full_stack.rs",
       "function": "sui_vault_withdraw_nonce",
-      "line": 1346,
+      "line": 1688,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -9001,7 +9069,7 @@
     {
       "file": "./e2e/tests/full_stack.rs",
       "function": "wait_for_carried_log",
-      "line": 551,
+      "line": 575,
       "cyclomatic": 8.0,
       "coverage": null,
       "crap": 72.0
@@ -9009,7 +9077,7 @@
     {
       "file": "./e2e/tests/full_stack.rs",
       "function": "wait_for_height",
-      "line": 700,
+      "line": 724,
       "cyclomatic": 6.0,
       "coverage": null,
       "crap": 42.0
@@ -9017,7 +9085,7 @@
     {
       "file": "./e2e/tests/full_stack.rs",
       "function": "wait_for_inbox_inclusion",
-      "line": 888,
+      "line": 912,
       "cyclomatic": 7.0,
       "coverage": null,
       "crap": 56.0
@@ -9025,7 +9093,7 @@
     {
       "file": "./e2e/tests/full_stack.rs",
       "function": "wait_for_l2_balance",
-      "line": 1305,
+      "line": 1647,
       "cyclomatic": 7.0,
       "coverage": null,
       "crap": 56.0
@@ -9033,7 +9101,7 @@
     {
       "file": "./e2e/tests/full_stack.rs",
       "function": "wait_for_receipt",
-      "line": 863,
+      "line": 887,
       "cyclomatic": 6.0,
       "coverage": null,
       "crap": 42.0
@@ -9041,7 +9109,7 @@
     {
       "file": "./e2e/tests/full_stack.rs",
       "function": "wait_for_relayer_ready",
-      "line": 1131,
+      "line": 1155,
       "cyclomatic": 5.0,
       "coverage": null,
       "crap": 30.0
@@ -9049,7 +9117,7 @@
     {
       "file": "./e2e/tests/full_stack.rs",
       "function": "wait_for_settlement",
-      "line": 722,
+      "line": 746,
       "cyclomatic": 6.0,
       "coverage": null,
       "crap": 42.0
@@ -9057,7 +9125,7 @@
     {
       "file": "./e2e/tests/full_stack.rs",
       "function": "wait_for_sui_release",
-      "line": 1329,
+      "line": 1671,
       "cyclomatic": 7.0,
       "coverage": null,
       "crap": 56.0

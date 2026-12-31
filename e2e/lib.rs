@@ -575,6 +575,10 @@ l2_carrier_key_path = "/secrets/relayer.key"
         condition: service_healthy
     environment:
       RUST_LOG: "info,podseq=debug"
+      # Relayer-kill drill: crash inside the release/persist window when the
+      # burn with this nonce releases. Bridge.sol counts withdrawals from 1,
+      # so the round trip's first burn is nonce 1 and the drill's is nonce 2.
+      PODSEQ_BRIDGE_CRASH_WITHDRAW_NONCE: "2"
     volumes:
       - ./jwt.hex:/jwt/jwt.hex:ro,z
       - ./secrets:/secrets:ro,z
@@ -906,6 +910,64 @@ volumes:
             "compose-start-podseq.txt",
         )
         .await
+    }
+
+    /// Copies a file out of the podseq container (`docker compose cp`; works
+    /// on a stopped container). The relayer-kill drill reads the bridge
+    /// cursor file this way to prove the crash left it behind the burn log.
+    pub fn copy_podseq_file_out(&self, container_path: &str, host_path: &Path) -> Result<()> {
+        let out = std::process::Command::new("docker")
+            .args([
+                "compose",
+                "-p",
+                &self.project,
+                "-f",
+                "docker-compose.yml",
+                "cp",
+                &format!("podseq:{container_path}"),
+            ])
+            .arg(host_path)
+            .current_dir(&self.workdir)
+            .output()
+            .context("running docker compose cp (container -> host)")?;
+        if !out.status.success() {
+            bail!(
+                "docker compose cp out failed ({}): {}\n--- stderr ---\n{}",
+                out.status,
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        Ok(())
+    }
+
+    /// Copies a file into the podseq container (works on a stopped
+    /// container). The relayer-kill drill drops the disarm marker this way
+    /// before restarting, so the injector cannot crash the replay too.
+    pub fn copy_podseq_file_in(&self, host_path: &Path, container_path: &str) -> Result<()> {
+        let out = std::process::Command::new("docker")
+            .args([
+                "compose",
+                "-p",
+                &self.project,
+                "-f",
+                "docker-compose.yml",
+                "cp",
+            ])
+            .arg(host_path)
+            .arg(format!("podseq:{container_path}"))
+            .current_dir(&self.workdir)
+            .output()
+            .context("running docker compose cp (host -> container)")?;
+        if !out.status.success() {
+            bail!(
+                "docker compose cp in failed ({}): {}\n--- stderr ---\n{}",
+                out.status,
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        Ok(())
     }
 
     /// The full-node leg's metrics endpoint URL on the host.
