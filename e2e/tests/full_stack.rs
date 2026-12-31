@@ -1417,6 +1417,15 @@ async fn run_relayer_crash_drill(
         .context("drill release not observed on Sui")?;
     println!("e2e: drill release confirmed on Sui");
 
+    // The injector exits the process; the container must die on its own and
+    // STAY dead. With the compose `unless-stopped` policy the auto-restart
+    // would land within milliseconds — the exited window is unobservable and
+    // the restarted relayer replays the release and re-persists the cursor,
+    // erasing the window. Pin the policy to `no` for the drill window.
+    stack
+        .podseq_disable_restart()
+        .context("disabling the podseq restart policy for the drill window")?;
+
     // The injector exits the process; the container must die on its own.
     let crash_deadline = Instant::now() + Duration::from_secs(60);
     loop {

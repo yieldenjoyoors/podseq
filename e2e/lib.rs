@@ -824,6 +824,52 @@ volumes:
             .unwrap_or(false)
     }
 
+    /// Sets the podseq container's restart policy to `no` for the drill
+    /// window. The compose file ships `restart: unless-stopped`, which
+    /// restarts the container within milliseconds of the injector's exit —
+    /// the crash window (container exited, cursor unpersisted) is never
+    /// observable and the restarted relayer immediately replays the release
+    /// and re-persists the cursor, erasing the evidence the drill proves.
+    /// Manual stop/start still works; restore is unnecessary because the
+    /// harness tears the whole stack down after the drill.
+    pub fn podseq_disable_restart(&self) -> Result<()> {
+        let id = std::process::Command::new("docker")
+            .args([
+                "compose",
+                "-p",
+                &self.project,
+                "-f",
+                "docker-compose.yml",
+                "ps",
+                "-q",
+                "podseq",
+            ])
+            .current_dir(&self.workdir)
+            .output()
+            .context("running docker compose ps -q podseq")?;
+        anyhow::ensure!(
+            id.status.success(),
+            "docker compose ps -q podseq failed: {}",
+            String::from_utf8_lossy(&id.stderr)
+        );
+        let container = String::from_utf8_lossy(&id.stdout).trim().to_string();
+        anyhow::ensure!(
+            !container.is_empty(),
+            "no podseq container found in project {}",
+            self.project
+        );
+        let update = std::process::Command::new("docker")
+            .args(["update", "--restart=no", &container])
+            .output()
+            .context("running docker update --restart=no")?;
+        anyhow::ensure!(
+            update.status.success(),
+            "docker update --restart=no failed: {}",
+            String::from_utf8_lossy(&update.stderr)
+        );
+        Ok(())
+    }
+
     /// Writes the full-node leg's config (`fullnode.toml`) into the stack
     /// workdir. Called before [`Self::up_full_node`]: the container
     /// bind-mounts this path.
