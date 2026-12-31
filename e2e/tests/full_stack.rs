@@ -1374,6 +1374,15 @@ async fn run_relayer_crash_drill(
         sui_query_retrying(|| async { sui_vault_withdraw_nonce(vault_id).await }).await?;
     println!("e2e: relayer drill baseline withdraw_nonce = {nonce_before}");
 
+    // Pin the container's restart policy to `no` BEFORE the armed burn: the
+    // injector exits the process within seconds of the release confirming,
+    // and with the compose `unless-stopped` policy the auto-restart lands
+    // before any post-release update could — the drill then polls a running
+    // container forever. Manual stop/start is unaffected.
+    stack
+        .podseq_disable_restart()
+        .context("disabling the podseq restart policy for the drill window")?;
+
     // Round 1: deposit #2 funds the vault, the mint refills the L2 token
     // balance the burn draws down, then the burn (nonce 2) releases — and the
     // injector crashes the process inside the release/persist window.
@@ -1416,15 +1425,6 @@ async fn run_relayer_crash_drill(
         .await
         .context("drill release not observed on Sui")?;
     println!("e2e: drill release confirmed on Sui");
-
-    // The injector exits the process; the container must die on its own and
-    // STAY dead. With the compose `unless-stopped` policy the auto-restart
-    // would land within milliseconds — the exited window is unobservable and
-    // the restarted relayer replays the release and re-persists the cursor,
-    // erasing the window. Pin the policy to `no` for the drill window.
-    stack
-        .podseq_disable_restart()
-        .context("disabling the podseq restart policy for the drill window")?;
 
     // The injector exits the process; the container must die on its own.
     let crash_deadline = Instant::now() + Duration::from_secs(60);
