@@ -825,13 +825,15 @@ volumes:
     }
 
     /// Sets the podseq container's restart policy to `no` for the drill
-    /// window. The compose file ships `restart: unless-stopped`, which
-    /// restarts the container within milliseconds of the injector's exit —
-    /// the crash window (container exited, cursor unpersisted) is never
-    /// observable and the restarted relayer immediately replays the release
-    /// and re-persists the cursor, erasing the evidence the drill proves.
-    /// Manual stop/start still works; restore is unnecessary because the
-    /// harness tears the whole stack down after the drill.
+    /// window. Called AFTER the armed release confirms — by then the injector
+    /// has usually already exited the container (the relayer processes the
+    /// release within seconds), so this lists ALL container states (`-aq`):
+    /// plain `-q` sees only running containers and finds nothing. With the
+    /// policy pinned the container stays exited — the crash window stays
+    /// observable and the restarted relayer never re-persists the cursor
+    /// ahead of the replay. Manual stop/start still works; restore is
+    /// unnecessary because the harness tears the whole stack down after the
+    /// drill.
     pub fn podseq_disable_restart(&self) -> Result<()> {
         let id = std::process::Command::new("docker")
             .args([
@@ -841,7 +843,7 @@ volumes:
                 "-f",
                 "docker-compose.yml",
                 "ps",
-                "-q",
+                "-aq",
                 "podseq",
             ])
             .current_dir(&self.workdir)
