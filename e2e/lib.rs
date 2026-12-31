@@ -792,7 +792,7 @@ volumes:
                 "-f",
                 "docker-compose.yml",
                 "ps",
-                "--status",
+                "-a",
                 "--format",
                 "json",
                 "podseq",
