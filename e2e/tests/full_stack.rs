@@ -1374,6 +1374,19 @@ async fn run_relayer_crash_drill(
         sui_query_retrying(|| async { sui_vault_withdraw_nonce(vault_id).await }).await?;
     println!("e2e: relayer drill baseline withdraw_nonce = {nonce_before}");
 
+    // Snapshot the drill recipient's balance BEFORE the armed burn: the
+    // recipient address is a constant and testnet balances persist across
+    // runs, so every earlier drill attempt that reached a release left its
+    // 10 MIST behind (the 01-01 run read 60 MIST after five prior releases
+    // plus its own). Exactly-once for THIS window is the relative delta.
+    let recipient_before = sui_query_retrying(|| async {
+        sui_balance(SUI_RPC, &drill_recipient_str)
+            .await
+            .map_err(anyhow::Error::from)
+    })
+    .await
+    .context("reading the drill recipient's baseline SUI balance")?;
+
     // Pin the container's restart policy to `no` BEFORE the armed burn: the
     // injector exits the process within seconds of the release confirming,
     // and with the compose `unless-stopped` policy the auto-restart lands
@@ -1471,8 +1484,9 @@ async fn run_relayer_crash_drill(
          the crash was not inside the release/persist window"
     );
 
-    // Exactly-once on-chain state after the crash: the release landed once.
-    let credited = BRIDGE_AMOUNT; // the drill recipient starts at zero
+    // Exactly-once on-chain state after the crash: this window's release
+    // credited the recipient exactly once over its pre-drill balance.
+    let expected = recipient_before + BRIDGE_AMOUNT;
     let released_now = sui_query_retrying(|| async {
         sui_balance(SUI_RPC, &drill_recipient_str)
             .await
@@ -1481,17 +1495,19 @@ async fn run_relayer_crash_drill(
     .await
     .context("reading the drill recipient's SUI balance")?;
     anyhow::ensure!(
-        released_now == credited,
-        "drill recipient balance {released_now} != {credited}: \
-         the release did not land exactly once"
+        released_now == expected,
+        "drill recipient balance {released_now} != {expected} (baseline \
+         {recipient_before} + {BRIDGE_AMOUNT}): the release did not land \
+         exactly once"
     );
     println!(
         "e2e: window proven (cursor at block {cursor_block} <= burn block {burn_block}); \
-         release credited exactly once"
+         release credited exactly once ({recipient_before} -> {released_now})"
     );
     journal.push_str(&format!(
-        "burn block {burn_block}; cursor after crash {cursor_block} (<= burn block: window proven); \
-         recipient balance after crash {released_now} (exactly once)\n"
+        "burn block {burn_block}; cursor after crash {cursor_block} \
+         (<= burn block: window proven); recipient balance \
+         {recipient_before} -> {released_now} (exactly once)\n"
     ));
 
     // Disarm the injector inside the stopped container, then restart. The
@@ -1552,8 +1568,8 @@ async fn run_relayer_crash_drill(
     .await
     .context("reading the drill recipient's SUI balance after the replay")?;
     anyhow::ensure!(
-        after_replay == credited,
-        "double release after the restart: recipient balance {after_replay} != {credited}"
+        after_replay == expected,
+        "double release after the restart: recipient balance {after_replay} != {expected}"
     );
     let nonce_after_replay =
         sui_query_retrying(|| async { sui_vault_withdraw_nonce(vault_id).await }).await?;
@@ -1639,9 +1655,9 @@ async fn run_relayer_crash_drill(
     .await
     .context("reading the drill recipient's SUI balance after the fresh release")?;
     anyhow::ensure!(
-        after_fresh == credited + BRIDGE_AMOUNT,
+        after_fresh == expected + BRIDGE_AMOUNT,
         "post-restart release credited wrong: recipient balance {after_fresh} != {}",
-        credited + BRIDGE_AMOUNT
+        expected + BRIDGE_AMOUNT
     );
     println!("e2e: fresh withdrawal relayed end to end after the recovery");
     journal.push_str(&format!(

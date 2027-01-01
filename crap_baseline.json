@@ -9046,9 +9046,9 @@
       "file": "./e2e/tests/full_stack.rs",
       "function": "run_relayer_crash_drill",
       "line": 1355,
-      "cyclomatic": 43.0,
+      "cyclomatic": 44.0,
       "coverage": null,
-      "crap": 1892.0
+      "crap": 1980.0
     },
     {
       "file": "./e2e/tests/full_stack.rs",
@@ -9085,7 +9085,7 @@
     {
       "file": "./e2e/tests/full_stack.rs",
       "function": "sui_vault_withdraw_nonce",
-      "line": 1697,
+      "line": 1713,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0
@@ -9117,7 +9117,7 @@
     {
       "file": "./e2e/tests/full_stack.rs",
       "function": "wait_for_l2_balance",
-      "line": 1656,
+      "line": 1672,
       "cyclomatic": 7.0,
       "coverage": null,
       "crap": 56.0
@@ -9149,7 +9149,7 @@
     {
       "file": "./e2e/tests/full_stack.rs",
       "function": "wait_for_sui_release",
-      "line": 1680,
+      "line": 1696,
       "cyclomatic": 7.0,
       "coverage": null,
       "crap": 56.0
