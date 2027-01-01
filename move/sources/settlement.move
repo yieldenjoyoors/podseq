@@ -202,7 +202,8 @@ module podseq::settlement {
     }
 
     /// Sets the force-inclusion inclusion window: a narrowing applies
-    /// immediately, a widening stages behind a timelock (see
+    /// immediately and caps pending entries' deadlines at the new
+    /// window, a widening stages behind a timelock (see
     /// `inbox::stage_window_change`).
     ///
     /// Authorized by holding the Registry's `OpsCap` — the steering

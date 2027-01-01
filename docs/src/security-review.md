@@ -62,10 +62,10 @@ Invariants:
   oldest pending entry only. Timestamp regressions abort
   (`E_TIMESTAMP_REGRESSION`).
 - The inclusion window is `OpsCap`-gated (`request_window_change`): a
-  narrowing applies immediately, a widening stages behind a timelock, and
-  both bounds abort out-of-range values (`E_WINDOW_OUT_OF_BOUNDS`,
-  `E_DELAY_OUT_OF_BOUNDS`). The hot settle key cannot shrink or widen the
-  window.
+  narrowing applies immediately and caps pending entries' deadlines at its
+  new window, a widening stages behind a timelock, and both bounds abort
+  out-of-range values (`E_WINDOW_OUT_OF_BOUNDS`, `E_DELAY_OUT_OF_BOUNDS`).
+  The hot settle key cannot shrink or widen the window.
 - `commit_state_root` is tip-only (`E_STATE_ROOT_HEIGHT`), same-sender as
   settle, identical-root no-op, and a different root aborts
   (`E_STATE_ROOT_CONFLICT`) — the header carrying the root is signed and in
@@ -76,10 +76,47 @@ regression (`E_CURSOR_REGRESSION`, `E_CURSOR_TOO_HIGH`), window manipulation
 from the hot key, deadline arithmetic around clock adjustments, equivocation
 that would not be attributable.
 
+**Reviewed 2027-01-01 (deadline arithmetic).** The attack: every deadline
+consumer reads only the oldest pending entry — `enforce_settle`'s abort, the
+exit queue's `halt_expired_deadline`, the full-node verifier's snapshot, and
+the fuzz oracles — justified by "deadlines are non-decreasing in nonce
+order". The comment credited the monotone clock, but the real requirement is
+on the window: a narrowing applies immediately, so an entry submitted under
+the old (wider) window carries a later deadline than the entries submitted
+after it. Behind that boundary a younger entry's deadline could pass with
+nothing expiring — the settle passed the oldest check, the exit queue stayed
+locked, the full-node verdict stayed `Active` — the force-inclusion
+guarantee silently off for every post-narrowing entry until the older
+boundary entry was included. Any honest narrowing with pending entries
+creates the shape; a censoring sequencer exploits it against the entries it
+wants to suppress. Fix (same day): the narrowing caps every pending entry's
+deadline at `now + new_window_ms` (`inbox::cap_pending_deadlines`, one
+O(pending) pass in the rare `OpsCap`-gated steering path, never in settle).
+Deadlines only ever move earlier — fail-safe direction — and the
+submit-time-deadline guarantee the old test pinned is reversed deliberately:
+protecting the pre-narrowing entries' long deadlines was exactly what voided
+the guarantee for the entries behind them. The O(1) oldest-entry read stays
+sound for all four consumers with no Rust-side change; the full-node drill's
+narrow lands on a drained inbox, so its cap is a no-op and the drill is
+unchanged.
+
+The second arithmetic seam reviewed, accepted as designed: the on-chain
+abort compares against the settled block's timestamp, which the sequencer
+chooses. A sequencer lagging its own block timestamps defers the on-chain
+abort indefinitely while real time passes — but the two consumers that
+matter read Sui's `Clock`, not the L2 timestamp: the exit queue unlocks on
+`Clock` alone, and the full-node verifier classifies against `Clock` with
+its own margin. `E_TIMESTAMP_REGRESSION` bounds backward motion, and a
+lagging-timestamp settle is visible in the settled DA header. The on-chain
+abort is a backstop, not the teeth; accepted with that reasoning recorded.
+
 Verified by: in-module Move tests, the `settlement_deadline`, `tracker_gate`,
 and `settle_routing` fuzz targets, the scheduled-e2e halt drill (the gate
 holds, the chain halts, inclusion reopens it), and the monitoring leg, which
-asserts `PodseqForceInclusionHalt` against a live Prometheus.
+asserts `PodseqForceInclusionHalt` against a live Prometheus. The 2027-01-01
+chunk adds the cap tests: the capped deadline halts at its expiry, the cap
+keeps the sequence non-decreasing, and a narrowing on a drained inbox leaves
+fresh submissions on the narrowed window.
 
 ### Bridge (vault and relayer)
 

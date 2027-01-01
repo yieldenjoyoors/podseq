@@ -241,15 +241,27 @@ module podseq::inbox {
         }
     }
 
-    /// Sets the inclusion window: a narrowing applies immediately, a widening
+    /// Sets the inclusion window: a narrowing applies immediately and caps
+    /// every pending entry's deadline at `now + new_window_ms`; a widening
     /// stages behind `delay_ms` and applies from its effective time on
     /// without any further transaction.
+    ///
+    /// The cap is what keeps the deadline sequence non-decreasing in nonce
+    /// order — the invariant the O(1) oldest-entry deadline gate in
+    /// [`enforce_settle`], the exit-queue unlock, and the full-node verdict
+    /// all rest on. Without it, entries submitted before the narrowing (old
+    /// window) would carry later deadlines than entries submitted after
+    /// (new window), and a younger entry's missed deadline would hide
+    /// behind the older entry forever. Deadlines only ever move earlier,
+    /// never later; the direction is fail-safe (a too-aggressive narrowing
+    /// can trip a halt early, never late). It costs one pass over the
+    /// pending table per narrowing — a rare, `OpsCap`-gated steering
+    /// action — so the hot settle path stays O(1).
     ///
     /// Only `settlement::request_window_change` calls this (the `public(package)`
     /// gate): steering is authorized there by the Registry's `OpsCap`, so the
     /// hot sequencer key can settle but cannot move the window. A narrowing
-    /// supersedes any staged widening, and never touches entries already
-    /// pending — their deadlines are submit-time values.
+    /// supersedes any staged widening.
     public(package) fun stage_window_change(
         inbox: &mut Inbox,
         new_window_ms: u64,
@@ -264,6 +276,7 @@ module podseq::inbox {
         if (new_window_ms <= current) {
             drop_staged_widening_if_present(inbox);
             set_window_override(inbox, new_window_ms);
+            cap_pending_deadlines(inbox, clock.timestamp_ms() + new_window_ms);
             event::emit(WindowNarrowed { from_ms: current, to_ms: new_window_ms });
             return
         };
@@ -281,6 +294,24 @@ module podseq::inbox {
     /// `OpsCap`.
     public(package) fun cancel_window_change(inbox: &mut Inbox) {
         drop_staged_widening(inbox);
+    }
+
+    /// Caps every pending entry's deadline at `cap_ms` when it is later than
+    /// that. Pending entries are dense from `included_count` to `next_nonce`,
+    /// so this is one bounded pass — called only from the narrowing branch of
+    /// [`stage_window_change`] (an `OpsCap`-gated steering action), never
+    /// from the settle path.
+    fun cap_pending_deadlines(inbox: &mut Inbox, cap_ms: u64) {
+        let mut nonce = inbox.included_count;
+        while (nonce < inbox.next_nonce) {
+            if (inbox.pending.contains(nonce)) {
+                let entry = inbox.pending.borrow_mut(nonce);
+                if (entry.deadline_ms > cap_ms) {
+                    entry.deadline_ms = cap_ms;
+                };
+            };
+            nonce = nonce + 1;
+        };
     }
 
     /// Removes the staged widening, aborting when there is none.
@@ -356,8 +387,9 @@ module podseq::inbox {
         };
         inbox.last_settled_ts = block_ts;
 
-        // Deadlines are non-decreasing in nonce order (the clock is monotone),
-        // so only the oldest pending entry can be expired: one table read.
+        // Deadlines are non-decreasing in nonce order by construction:
+        // every narrowing caps pending entries at its new window, so
+        // only the oldest pending entry can be expired: one table read.
         if (inbox.pending.contains(inbox.included_count)) {
             let oldest = inbox.pending.borrow(inbox.included_count);
             assert!(oldest.deadline_ms >= block_ts, E_DEADLINE_EXCEEDED);
@@ -753,7 +785,7 @@ module podseq::inbox {
     }
 
     #[test]
-    fun narrowing_leaves_existing_deadlines_untouched() {
+    fun narrowing_caps_pending_deadlines_at_now_plus_new_window() {
         let ctx = &mut tx_context::dummy();
         let mut inbox = inbox_for_testing(ctx);
         let mut clock = clock::create_for_testing(ctx);
@@ -764,11 +796,49 @@ module podseq::inbox {
         clock::increment_for_testing(&mut clock, 1_000);
         submit(&mut inbox, &clock, b"tx-later");
 
-        assert!(pending_at(&inbox, 0).deadline_ms == 1_600_000);
-        assert!(pending_at(&inbox, 1).deadline_ms == 1_001_000 + 60_000);
+        // The pre-narrowing entry is capped at narrow time + new window; the
+        // post-narrowing entry keeps its own (later) deadline. Deadlines stay
+        // non-decreasing in nonce order, which is the invariant the O(1)
+        // oldest-entry deadline gate rests on: an uncapped front entry whose
+        // deadline sits later than a younger entry's would hide that younger
+        // entry's expiry from every deadline consumer (the settle gate, the
+        // exit-queue unlock, the full-node verdict — all read only the
+        // oldest pending entry).
+        assert!(pending_at(&inbox, 0).deadline_ms == 1_000_000 + 60_000);
+        assert!(pending_at(&inbox, 1).deadline_ms == 1_061_000);
+        assert!(pending_at(&inbox, 0).deadline_ms <= pending_at(&inbox, 1).deadline_ms);
 
         drain_for_testing(&mut inbox);
         clock::destroy_for_testing(clock);
+        destroy_inbox_for_testing(inbox);
+    }
+
+    #[test, expected_failure(abort_code = E_DEADLINE_EXCEEDED)]
+    fun a_deadline_capped_by_a_narrowing_halts_when_it_expires() {
+        let ctx = &mut tx_context::dummy();
+        let mut inbox = inbox_for_testing(ctx);
+        let mut clock = clock::create_for_testing(ctx);
+        clock::set_for_testing(&mut clock, 1_000_000);
+
+        // A wide-window entry whose original deadline sits far out...
+        submit(&mut inbox, &clock, b"tx-wide");
+        // ...a narrowing, then a narrow-window entry behind it.
+        clock::set_for_testing(&mut clock, 1_010_000);
+        stage_window_change(&mut inbox, 60_000, 0, &clock);
+        clock::set_for_testing(&mut clock, 1_020_000);
+        submit(&mut inbox, &clock, b"tx-narrow");
+
+        // tx-narrow's deadline (1_080_000) passes while tx-wide's original
+        // (1_600_000) has not. Uncapped, the oldest-entry gate would read
+        // tx-wide and let the settle pass — tx-narrow's missed deadline
+        // would never halt anything. Capped, tx-wide reads 1_070_000 and
+        // this settle must abort.
+        enforce_settle(&mut inbox, 1_080_001, 0);
+
+        // Unreachable after the expected abort; consumes the test objects so
+        // the unused-value check passes.
+        clock::destroy_for_testing(clock);
+        drain_for_testing(&mut inbox);
         destroy_inbox_for_testing(inbox);
     }
 
