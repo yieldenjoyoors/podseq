@@ -187,6 +187,18 @@ written note in this file.
       `security-review.md`'s custody surface. Next review targets: the
       relayer-kill drill (still open on the bridge target) and the
       settlement/inbox deadline arithmetic.
+      Fourth chunk landed 2027-01-01 (queued branch): the
+      settlement/inbox deadline arithmetic. A narrowing left decreasing
+      deadlines behind its boundary — an entry submitted under the old
+      wider window outlived the deadlines of the entries behind it, and
+      every oldest-only deadline consumer (the settle abort, the
+      exit-queue unlock, the full-node verdict) read the boundary entry
+      and saw nothing expiring. Fixed by capping pending deadlines at
+      the narrowed window (`inbox::cap_pending_deadlines`); the
+      submit-time-deadline guarantee is reversed deliberately, with the
+      reasoning in `security-review.md`'s settlement surface.
+      Remaining review targets: the mint-side crash window and the
+      exit-queue payout authorization seam.
 - [ ] Sui mainnet package deployment procedure written and rehearsed on
       testnet: settlement, bridge, rotation — including the upgrade-cap
       custody handoff.

@@ -122,7 +122,14 @@ sequencer key can settle but cannot move the window.
 Narrowing and widening are asymmetric, because they are not equally dangerous:
 
 - A narrowing tightens the escape hatch, so it applies in the transaction that sets
-  it. Entries already pending keep their submit-time deadlines.
+  it, and it caps every pending entry's deadline at `now + new_window_ms`. The cap
+  keeps the deadline sequence non-decreasing in nonce order, which is the invariant
+  the O(1) oldest-entry deadline gate rests on: an uncapped pre-narrowing entry
+  would carry a later deadline than the entries behind it, and their expiry would
+  hide from every deadline consumer (the settle gate, the exit-queue unlock, the
+  full-node verdict — all read only the oldest pending entry). Deadlines only ever
+  move earlier, so the direction is fail-safe; narrow on a drained inbox and the
+  cap is a no-op.
 - A widening weakens the escape hatch, so it stages behind a timelock (10 minutes to
   7 days, the rotation bounds) and applies from its effective time on without any
   further transaction. A mis-staged value can be cancelled before it lands; a
