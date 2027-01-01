@@ -39,11 +39,12 @@ use podseq_e2e::{
     GENESIS_ADDRESS, GENESIS_PKEY, SETTLE_FIRST_WAIT,
 };
 use podseq_sui::{
-    settlement::{commitment_at, latest_height, table_uid},
+    settlement::{commitment_at, latest_height, sui_balance, table_uid},
     Client as SuiClient, Config as SuiConfig,
 };
 use sui_crypto::ed25519::Ed25519PrivateKey;
 use sui_crypto::SuiSigner;
+use sui_sdk_types::Address as SuiAddress;
 use sui_sdk_types::Identifier;
 use sui_sdk_types::StructTag;
 use sui_sdk_types::TypeTag;
@@ -62,6 +63,11 @@ const WALRUS_PORT: u16 = 18761;
 const COIN_TYPE: &str = "0x2::sui::SUI";
 /// Amount deposited and then withdrawn back, in MIST (0.01 SUI).
 const BRIDGE_AMOUNT: u64 = 10_000_000;
+
+/// The relayer-kill drill's release recipient: a fixed, never-funded address,
+/// so its SUI balance moves only when a release lands — the exactly-once
+/// probe.
+const DRILL_RELEASE_RECIPIENT: [u8; 32] = [0x5e; 32];
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn full_stack_produces_settles_and_serves_blobs() -> Result<()> {
@@ -431,6 +437,24 @@ async fn full_stack_produces_settles_and_serves_blobs() -> Result<()> {
         .await
         .context("rotation drill failed")?;
     println!("e2e: rotation claimed, adopted, retired; settlement continued on the staged key");
+
+    // ---- Relayer kill: crash inside the release/persist window, restart, ----
+    // ---- recover exactly once                                             ----
+    run_relayer_crash_drill(
+        &stack,
+        &http,
+        &rpc_url,
+        &signer,
+        chain_id,
+        &sui_key,
+        sender,
+        &package_id,
+        &vault_id,
+        &registry_id,
+    )
+    .await
+    .context("relayer-kill drill failed")?;
+    println!("e2e: relayer crash recovered exactly once; settlement and fresh relay resumed");
 
     Ok(())
 }
@@ -1239,7 +1263,10 @@ async fn sui_deposit(
     }
 }
 
-/// Calls `initiateWithdrawal(bytes32,uint256)` on the L2 Bridge (burns tokens).
+/// Submits `initiateWithdrawal(bytes32,uint256)` on the L2 token and waits
+/// for a successful receipt. Returns the block the burn was mined in — the
+/// relayer-kill drill pins the cursor replay against it.
+#[allow(clippy::too_many_arguments)]
 async fn initiate_withdrawal(
     http: &reqwest::Client,
     rpc_url: &str,
@@ -1248,7 +1275,7 @@ async fn initiate_withdrawal(
     chain_id: u64,
     sui_recipient: [u8; 32],
     amount: u64,
-) -> Result<()> {
+) -> Result<u64> {
     let from = signer.address();
     let nonce = eth_get_transaction_count(http, rpc_url, from).await?;
     let price = eth_gas_price(http, rpc_url).await?;
@@ -1290,7 +1317,12 @@ async fn initiate_withdrawal(
         if let Some(receipt) = eth_get_transaction_receipt(http, rpc_url, &tx_hash).await? {
             if let Some(status) = receipt.get("status").and_then(|s| s.as_str()) {
                 if status.eq_ignore_ascii_case("0x1") {
-                    return Ok(());
+                    let block = receipt
+                        .get("blockNumber")
+                        .and_then(|b| b.as_str())
+                        .and_then(|b| u64::from_str_radix(b.trim_start_matches("0x"), 16).ok())
+                        .context("withdrawal receipt has no blockNumber")?;
+                    return Ok(block);
                 }
                 if status.eq_ignore_ascii_case("0x0") {
                     bail!("withdrawal tx reverted");
@@ -1299,6 +1331,341 @@ async fn initiate_withdrawal(
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
+}
+
+/// The relayer-kill drill (K2, security review — bridge target): crash the
+/// enshrined relayer inside the release/persist window on the running stack,
+/// then prove the restart recovers with exactly-once semantics.
+///
+/// The injector (`PODSEQ_BRIDGE_CRASH_WITHDRAW_NONCE`, armed for burn nonce 2
+/// in the rendered compose file) exits the process right after the Sui release
+/// for the drill's burn confirms, before the withdrawal cursor persists. The
+/// drill proves the crash was inside the window (the persisted cursor still
+/// sits at or before the burn's block), disarms the injector by copying the
+/// marker file into the stopped container, restarts, and requires:
+///   - the replay to re-run the release as a `processed_withdrawals` no-op:
+///     `withdraw_nonce` and the recipient's SUI balance stay at exactly-once,
+///   - the cursor to advance past the burn log (the replay pass completed),
+///   - settlement to resume on the restarted sequencer,
+///   - a fresh post-restart withdrawal to relay end to end.
+///
+/// The release recipient is a fixed, never-funded address, so its SUI balance
+/// moves only when a release lands — the exactly-once probe.
+#[allow(clippy::too_many_arguments)] // test orchestrator threading the already-bound fixture handles
+async fn run_relayer_crash_drill(
+    stack: &FullStack,
+    http: &reqwest::Client,
+    rpc_url: &str,
+    signer: &PrivateKeySigner,
+    chain_id: u64,
+    sui_key: &Ed25519PrivateKey,
+    sui_sender: SuiAddress,
+    package_id: &str,
+    vault_id: &str,
+    registry_id: &str,
+) -> Result<()> {
+    let evidence_dir = resolve_log_dir(stack.project_name());
+    let drill_recipient = SuiAddress::new(DRILL_RELEASE_RECIPIENT);
+    let drill_recipient_str = drill_recipient.to_string();
+    let l2_recipient: [u8; 20] = GENESIS_ADDRESS.parse::<Address>()?.into();
+    let mut journal = String::new();
+
+    let nonce_before =
+        sui_query_retrying(|| async { sui_vault_withdraw_nonce(vault_id).await }).await?;
+    println!("e2e: relayer drill baseline withdraw_nonce = {nonce_before}");
+
+    // Snapshot the drill recipient's balance BEFORE the armed burn: the
+    // recipient address is a constant and testnet balances persist across
+    // runs, so every earlier drill attempt that reached a release left its
+    // 10 MIST behind (the 01-01 run read 60 MIST after five prior releases
+    // plus its own). Exactly-once for THIS window is the relative delta.
+    let recipient_before = sui_query_retrying(|| async {
+        sui_balance(SUI_RPC, &drill_recipient_str)
+            .await
+            .map_err(anyhow::Error::from)
+    })
+    .await
+    .context("reading the drill recipient's baseline SUI balance")?;
+
+    // Pin the container's restart policy to `no` BEFORE the armed burn: the
+    // injector exits the process within seconds of the release confirming,
+    // and with the compose `unless-stopped` policy the auto-restart lands
+    // before any post-release update could — the drill then polls a running
+    // container forever. Manual stop/start is unaffected.
+    stack
+        .podseq_disable_restart()
+        .context("disabling the podseq restart policy for the drill window")?;
+
+    // Round 1: deposit #2 funds the vault, the mint refills the L2 token
+    // balance the burn draws down, then the burn (nonce 2) releases — and the
+    // injector crashes the process inside the release/persist window.
+    sui_deposit(
+        sui_key,
+        sui_sender,
+        package_id,
+        vault_id,
+        l2_recipient,
+        BRIDGE_AMOUNT,
+    )
+    .await
+    .context("drill deposit failed")?;
+    println!("e2e: drill deposited {BRIDGE_AMOUNT} MIST on Sui");
+    let l2_before = eth_balance_of(http, rpc_url, BRIDGE_TOKEN_PREDEPLOY, GENESIS_ADDRESS).await?;
+    wait_for_l2_balance(
+        http,
+        rpc_url,
+        BRIDGE_TOKEN_PREDEPLOY,
+        GENESIS_ADDRESS,
+        l2_before + BRIDGE_AMOUNT,
+        Duration::from_secs(180),
+    )
+    .await
+    .context("drill mint not observed on L2")?;
+
+    let burn_block = initiate_withdrawal(
+        http,
+        rpc_url,
+        signer,
+        BRIDGE_TOKEN_PREDEPLOY,
+        chain_id,
+        DRILL_RELEASE_RECIPIENT,
+        BRIDGE_AMOUNT,
+    )
+    .await
+    .context("drill burn failed")?;
+    println!("e2e: drill burn mined in block {burn_block}");
+    wait_for_sui_release(vault_id, nonce_before, Duration::from_secs(180))
+        .await
+        .context("drill release not observed on Sui")?;
+    println!("e2e: drill release confirmed on Sui");
+
+    // The injector exits the process; the container must die on its own.
+    let crash_deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        if stack.podseq_exited() {
+            break;
+        }
+        if Instant::now() >= crash_deadline {
+            stack.dump_logs();
+            bail!("podseq did not crash after the armed release");
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    stack
+        .wait_for_log(
+            |line| line.contains("crashing the process for the relayer-kill drill"),
+            Instant::now() + Duration::from_secs(30),
+        )
+        .await
+        .context("crash log line not found after the container exited")?;
+    println!("e2e: podseq crashed inside the release window (exit observed, log line matched)");
+
+    // Window proof: the persisted cursor must still sit at or before the
+    // burn's block, so the restart is forced to replay the log.
+    let cursor_after_crash = evidence_dir.join("bridge_cursors_after_crash.json");
+    stack
+        .copy_podseq_file_out("/app/data/bridge_cursors.json", &cursor_after_crash)
+        .context("copying the cursor file out of the crashed container")?;
+    let cursor: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&cursor_after_crash).context("reading the copied cursor file")?,
+    )
+    .context("cursor file does not parse")?;
+    let cursor_block = cursor
+        .get("next_l2_block")
+        .and_then(|v| v.as_u64())
+        .context("cursor file has no next_l2_block")?;
+    anyhow::ensure!(
+        cursor_block > 0,
+        "cursor never indexed (next_l2_block = 0): the crash cannot be placed in the window"
+    );
+    anyhow::ensure!(
+        cursor_block <= burn_block,
+        "cursor already covers the burn block ({cursor_block} > {burn_block}): \
+         the crash was not inside the release/persist window"
+    );
+
+    // Exactly-once on-chain state after the crash: this window's release
+    // credited the recipient exactly once over its pre-drill balance.
+    let expected = recipient_before + BRIDGE_AMOUNT;
+    let released_now = sui_query_retrying(|| async {
+        sui_balance(SUI_RPC, &drill_recipient_str)
+            .await
+            .map_err(anyhow::Error::from)
+    })
+    .await
+    .context("reading the drill recipient's SUI balance")?;
+    anyhow::ensure!(
+        released_now == expected,
+        "drill recipient balance {released_now} != {expected} (baseline \
+         {recipient_before} + {BRIDGE_AMOUNT}): the release did not land \
+         exactly once"
+    );
+    println!(
+        "e2e: window proven (cursor at block {cursor_block} <= burn block {burn_block}); \
+         release credited exactly once ({recipient_before} -> {released_now})"
+    );
+    journal.push_str(&format!(
+        "burn block {burn_block}; cursor after crash {cursor_block} \
+         (<= burn block: window proven); recipient balance \
+         {recipient_before} -> {released_now} (exactly once)\n"
+    ));
+
+    // Disarm the injector inside the stopped container, then restart. The
+    // restart is the operator action; the marker keeps the replay release
+    // from crashing too.
+    let marker = evidence_dir.join("bridge_drill_disarm");
+    std::fs::write(&marker, b"disarmed").context("writing the disarm marker")?;
+    stack
+        .copy_podseq_file_in(&marker, "/app/data/bridge_drill_disarm")
+        .context("disarming the injector in the stopped container")?;
+    stack.start_sequencer().await.context("restarting podseq")?;
+    stack
+        .wait_for_log(
+            |line| line.contains("bridge relayer started"),
+            Instant::now() + Duration::from_secs(240),
+        )
+        .await
+        .context("relayer did not come back after the restart")?;
+    println!("e2e: podseq restarted; relayer reloading");
+
+    // The replay pass must re-run the release (a `processed_withdrawals`
+    // no-op) and persist a cursor past the burn log.
+    let replay_deadline = Instant::now() + Duration::from_secs(300);
+    let cursor_after_replay;
+    loop {
+        let file = evidence_dir.join("bridge_cursors_after_replay.json");
+        match stack.copy_podseq_file_out("/app/data/bridge_cursors.json", &file) {
+            Ok(()) => {
+                if let Ok(parsed) =
+                    serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&file)?)
+                {
+                    if let Some(block) = parsed.get("next_l2_block").and_then(|v| v.as_u64()) {
+                        if block > burn_block {
+                            cursor_after_replay = block;
+                            break;
+                        }
+                    }
+                }
+            }
+            Err(e) => eprintln!("e2e: cursor read retrying: {e}"),
+        }
+        if Instant::now() >= replay_deadline {
+            stack.dump_logs();
+            bail!("cursor never advanced past the burn block after the restart");
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+    println!(
+        "e2e: replay pass persisted the cursor past the burn (next_l2_block = {cursor_after_replay})"
+    );
+
+    // Exactly-once held through the restart: the replay no-opped.
+    let after_replay = sui_query_retrying(|| async {
+        sui_balance(SUI_RPC, &drill_recipient_str)
+            .await
+            .map_err(anyhow::Error::from)
+    })
+    .await
+    .context("reading the drill recipient's SUI balance after the replay")?;
+    anyhow::ensure!(
+        after_replay == expected,
+        "double release after the restart: recipient balance {after_replay} != {expected}"
+    );
+    let nonce_after_replay =
+        sui_query_retrying(|| async { sui_vault_withdraw_nonce(vault_id).await }).await?;
+    anyhow::ensure!(
+        nonce_after_replay == nonce_before + 1,
+        "withdraw_nonce advanced on the replay ({nonce_before} -> {nonce_after_replay})"
+    );
+    println!("e2e: replay no-opped; exactly-once held through the restart");
+    journal.push_str(&format!(
+        "cursor after replay {cursor_after_replay} (> burn block: pass completed); \
+         recipient balance after replay {after_replay}; withdraw_nonce {nonce_after_replay} \
+         (exactly once through the restart)\n"
+    ));
+
+    // Settlement resumed on the restarted sequencer.
+    let height_at_restart = sui_query_retrying(|| async {
+        latest_height(SUI_RPC, registry_id)
+            .await
+            .map_err(anyhow::Error::from)
+    })
+    .await?;
+    let settle_deadline = Instant::now() + Duration::from_secs(300);
+    loop {
+        let height = sui_query_retrying(|| async {
+            latest_height(SUI_RPC, registry_id)
+                .await
+                .map_err(anyhow::Error::from)
+        })
+        .await?;
+        if height > height_at_restart {
+            println!("e2e: settlement resumed on the restarted sequencer (height {height})");
+            break;
+        }
+        if Instant::now() >= settle_deadline {
+            stack.dump_logs();
+            bail!("settlement did not resume after the restart (stuck at {height_at_restart})");
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+
+    // Fresh relay post-restart: deposit #3, burn #3 (nonce 3), release #3.
+    sui_deposit(
+        sui_key,
+        sui_sender,
+        package_id,
+        vault_id,
+        l2_recipient,
+        BRIDGE_AMOUNT,
+    )
+    .await
+    .context("post-restart deposit failed")?;
+    let l2_before_fresh =
+        eth_balance_of(http, rpc_url, BRIDGE_TOKEN_PREDEPLOY, GENESIS_ADDRESS).await?;
+    wait_for_l2_balance(
+        http,
+        rpc_url,
+        BRIDGE_TOKEN_PREDEPLOY,
+        GENESIS_ADDRESS,
+        l2_before_fresh + BRIDGE_AMOUNT,
+        Duration::from_secs(180),
+    )
+    .await
+    .context("post-restart mint not observed on L2")?;
+    initiate_withdrawal(
+        http,
+        rpc_url,
+        signer,
+        BRIDGE_TOKEN_PREDEPLOY,
+        chain_id,
+        DRILL_RELEASE_RECIPIENT,
+        BRIDGE_AMOUNT,
+    )
+    .await
+    .context("post-restart burn failed")?;
+    wait_for_sui_release(vault_id, nonce_after_replay, Duration::from_secs(180))
+        .await
+        .context("post-restart release not observed on Sui")?;
+    let after_fresh = sui_query_retrying(|| async {
+        sui_balance(SUI_RPC, &drill_recipient_str)
+            .await
+            .map_err(anyhow::Error::from)
+    })
+    .await
+    .context("reading the drill recipient's SUI balance after the fresh release")?;
+    anyhow::ensure!(
+        after_fresh == expected + BRIDGE_AMOUNT,
+        "post-restart release credited wrong: recipient balance {after_fresh} != {}",
+        expected + BRIDGE_AMOUNT
+    );
+    println!("e2e: fresh withdrawal relayed end to end after the recovery");
+    journal.push_str(&format!(
+        "recipient balance after the fresh release {after_fresh}; settlement resumed\n"
+    ));
+    let _ = write_evidence(&evidence_dir, "relayer-kill-drill.txt", &journal);
+
+    Ok(())
 }
 
 /// Polls the L2 balance until it reaches `target`.

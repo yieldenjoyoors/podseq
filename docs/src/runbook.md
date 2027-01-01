@@ -274,7 +274,12 @@ evidence dir on pass **and** fail — copy the pattern for manual ops.
   forced-inclusion carrier flow through a fresh deploy; faucet-funded
   run budget; loadgen at 23.3 included tps (p95 19.1 s); the rotation drill
   — staging, claim → adopt → retire, settlement under the swapped key, and
-  the full node syncing through the swap from chain data alone.
+  the full node syncing through the swap from chain data alone; the
+  relayer-kill drill — a fault injector crashes the process inside the
+  bridge release/persist window, and the restart must replay the release
+  against `processed_withdrawals` exactly once, advance the cursor, resume
+  settlement, and relay a fresh withdrawal (lands 2026-12-31; its first
+  scheduled run is the acceptance signal).
 - **Validated live against mainnet nodes (2026-12-26/27):** the Walrus
   mainnet client config resolves — `walrus info` prints the documented
   system state (epoch 46, 94 nodes, 1000 shards, unit price 0.0001 WAL) and

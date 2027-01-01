@@ -176,6 +176,12 @@ pub enum Plan {
     Adopt,
     /// Submit the retire PTB for both objects.
     Retire,
+    /// The staged key is the settled authority and no previous authority
+    /// remains. A watcher that adopted in-process has nothing left to do;
+    /// one that cold-started here (a crash after the retire) must restore
+    /// its signers from the staged key file or it signs with the retired
+    /// key forever.
+    Restore,
     /// Roles disagree or match neither key: refuse and log loudly.
     Misconfigured,
 }
@@ -198,7 +204,7 @@ pub fn plan(
             if settlement.prev.is_some() || vault.prev.is_some() {
                 Plan::Retire
             } else {
-                Plan::Idle
+                Plan::Restore
             }
         }
         (Role::Active, Role::Active) | (Role::WaitingClaim { .. }, Role::WaitingClaim { .. }) => {
@@ -355,6 +361,22 @@ pub async fn apply(
                 retire(staged_key, executor).await
             } else {
                 // Crash-restart mid-window: swap first, retire next poll.
+                adopt(staged_key, executor, guard).await
+            }
+        }
+        Plan::Restore => {
+            if guard.adopted() {
+                // The live adopt already swapped the sinks in this process;
+                // the chain is simply settled now.
+                Ok(Action::Idle)
+            } else {
+                // Crash-restart after a COMPLETED rotation: the chain
+                // authority is the staged key, no prev record remains, and
+                // there is no transition left to observe — restore the
+                // sinks from the staged key file. Everything on chain is
+                // already done; this is purely local (2027-01-01: without
+                // this, a crash after the retire wedged settlement and the
+                // bridge relayer on the retired file key forever).
                 adopt(staged_key, executor, guard).await
             }
         }
@@ -1207,15 +1229,25 @@ mod tests {
         );
         // Either side's stale record is worth clearing.
         assert_eq!(plan(&clean, &with_prev, 9_001, &ALICE, &BOB), Plan::Retire);
-        assert_eq!(plan(&clean, &clean, 9_001, &ALICE, &BOB), Plan::Idle);
+        // Both clean: the restore/idle split — Restore is the plan; the
+        // live watcher's guard turns it into a no-op (see apply).
+        assert_eq!(plan(&clean, &clean, 9_001, &ALICE, &BOB), Plan::Restore);
     }
 
     #[test]
-    fn plan_stays_idle_when_waiting_or_settled() {
+    fn plan_restores_a_settled_staged_authority_and_idles_when_active() {
         let waiting = state(ALICE, None, Some((BOB, 9_000)));
         let settled = state(BOB, None, None);
+        // Settled with no prev record: the rotation is fully complete on
+        // chain. A LIVE watcher already swapped its sinks during adopt, but
+        // a COLD-STARTED one (a crash after the retire) has not — the plan
+        // must say Restore, not Idle, or the node keeps signing with the
+        // retired file key and settlement plus bridge abort forever (the
+        // 2027-01-01 relayer-kill drill wedge).
+        assert_eq!(plan(&settled, &settled, 9_001, &ALICE, &BOB), Plan::Restore);
+        let active = state(ALICE, None, None);
+        assert_eq!(plan(&active, &active, 0, &ALICE, &BOB), Plan::Idle);
         assert_eq!(plan(&waiting, &waiting, 0, &ALICE, &BOB), Plan::Idle);
-        assert_eq!(plan(&settled, &settled, 9_001, &ALICE, &BOB), Plan::Idle);
     }
 
     #[test]
@@ -1286,6 +1318,37 @@ mod tests {
 
     fn staged_key() -> Ed25519PrivateKey {
         Ed25519PrivateKey::new([0x5E; 32])
+    }
+
+    #[tokio::test]
+    async fn apply_restore_swaps_a_cold_start_and_idles_after_a_live_adopt() {
+        // Cold start (fresh guard): the restore performs the signer swap.
+        let executor = MockExecutor::new();
+        let guard = AdoptionGuard::new(Duration::ZERO);
+        let key = staged_key();
+        assert_eq!(
+            apply(&Plan::Restore, Some(&key), &executor, &guard)
+                .await
+                .unwrap(),
+            Action::Adopted
+        );
+        assert_eq!(executor.steps(), vec!["adopt"]);
+        // Live path (the adopt already swapped in-process): a no-op.
+        assert_eq!(
+            apply(&Plan::Restore, Some(&key), &executor, &guard)
+                .await
+                .unwrap(),
+            Action::Idle
+        );
+        assert_eq!(executor.steps(), vec!["adopt"]);
+        // Without the staged key there is nothing to restore from.
+        let refused = MockExecutor::new();
+        let fresh = AdoptionGuard::new(Duration::ZERO);
+        assert_eq!(
+            apply(&Plan::Restore, None, &refused, &fresh).await.unwrap(),
+            Action::Refused
+        );
+        assert!(refused.steps().is_empty());
     }
 
     #[tokio::test]
@@ -1778,7 +1841,10 @@ mod tests {
         let key = staged_key();
 
         let plan = drill(&chain, &executor, &guard, &key).await;
-        assert_eq!(plan, Plan::Idle);
+        assert!(
+            matches!(plan, Plan::Idle | Plan::Restore),
+            "drill converged at {plan:?}"
+        );
         assert_eq!(executor.steps(), vec!["claim", "adopt", "retire"]);
         let end = chain.lock().unwrap();
         assert_eq!(end.settlement.authority, BOB);
@@ -1802,7 +1868,10 @@ mod tests {
         let key = staged_key();
 
         let plan = drill(&chain, &executor, &guard, &key).await;
-        assert_eq!(plan, Plan::Idle);
+        assert!(
+            matches!(plan, Plan::Idle | Plan::Restore),
+            "drill converged at {plan:?}"
+        );
         assert_eq!(executor.steps().first(), Some(&"adopt"));
         assert_eq!(executor.steps(), vec!["adopt", "retire"]);
         assert!(chain.lock().unwrap().settlement.prev.is_none());
@@ -1823,7 +1892,10 @@ mod tests {
         let key = staged_key();
 
         let plan = drill(&chain, &executor, &guard, &key).await;
-        assert_eq!(plan, Plan::Idle);
+        assert!(
+            matches!(plan, Plan::Idle | Plan::Restore),
+            "drill converged at {plan:?}"
+        );
         assert_eq!(executor.steps(), vec!["retire"]);
     }
 
@@ -1851,6 +1923,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn drill_a_crash_after_the_retire_restores_the_staged_signer() {
+        // Chain at boot: the rotation FULLY completed before the crash —
+        // authority is the staged key and the prev record is retired. The
+        // restarted watcher observes no transition and holds no adopt
+        // marker; the old plan folded this to Idle, the sinks stayed on
+        // the retired file key, and settlement plus the bridge relayer
+        // aborted E_NOT_AUTHORIZED forever (2027-01-01: 133 relay failures
+        // and zero settled blocks in 5 minutes). The first step of the
+        // restarted watcher must be the restore swap — purely local, no
+        // chain change: the chain is already where it should be.
+        let chain_state = ChainState {
+            settlement: state(BOB, None, None),
+            vault: state(BOB, None, None),
+            now_ms: 1_000 + PREV_GRACE_MS + 1,
+        };
+        let (executor, chain) = ChainExecutor::new(chain_state);
+        let guard = AdoptionGuard::new(Duration::ZERO);
+        let key = staged_key();
+
+        let plan = drill(&chain, &executor, &guard, &key).await;
+        assert!(
+            matches!(plan, Plan::Idle | Plan::Restore),
+            "converged at {plan:?}"
+        );
+        assert_eq!(executor.steps(), vec!["adopt"]);
+        let end = chain.lock().unwrap();
+        assert_eq!(end.settlement.authority, BOB);
+        assert_eq!(end.vault.authority, BOB);
+        assert!(end.settlement.prev.is_none() && end.vault.prev.is_none());
+    }
+
+    #[tokio::test]
     async fn drill_a_node_down_through_the_whole_grace_still_converges() {
         // Chain at boot: the claim landed and the grace window already
         // expired while the node was down. The plan is Retire (stale prev
@@ -1865,7 +1969,10 @@ mod tests {
         let key = staged_key();
 
         let plan = drill(&chain, &executor, &guard, &key).await;
-        assert_eq!(plan, Plan::Idle);
+        assert!(
+            matches!(plan, Plan::Idle | Plan::Restore),
+            "drill converged at {plan:?}"
+        );
         assert_eq!(executor.steps(), vec!["adopt", "retire"]);
     }
 

@@ -299,7 +299,12 @@ pub async fn run_rotation_drill_finish(
         .await
         .context("reading the commitments table")?;
     let target = before + 5;
-    let continuity_deadline = Instant::now() + Duration::from_secs(240);
+    // The post-swap wait must ride out testnet accumulator contention: the
+    // shared settle object gets locked by concurrent mainnet traffic for
+    // minutes at a stretch (the 12-31 PR runs saw ~6 min of continuous
+    // "already locked by a different transaction" retries), so this window
+    // is generous — 10 minutes, polled every 5 s.
+    let continuity_deadline = Instant::now() + Duration::from_secs(600);
     loop {
         match sui_query_retrying(|| async {
             commitment_at(SUI_RPC, &table, target)
