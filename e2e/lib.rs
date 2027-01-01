@@ -359,6 +359,50 @@ fn random_hex_32() -> String {
     hex::encode(buf)
 }
 
+/// Extracts the podseq container's state from `docker compose ps --format
+/// json` output. Compose >= 2.21 emits one JSON object per line whose machine
+/// field is `State` ("running"/"exited"/...) — there is NO `Status` field in
+/// the JSON (that name exists only in the pretty table); older compose
+/// versions emitted the whole report as one array line, and some builds carry
+/// a human `Status` ("Exited (70) 2 minutes ago") as a fallback. Returns the
+/// first resolvable state, or `None` when nothing parses — callers treat
+/// `None` as "unknown, keep polling", never as a verdict.
+fn compose_ps_container_state(raw: &str) -> Option<String> {
+    for line in raw.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let objects: Vec<serde_json::Value> = if line.starts_with('[') {
+            match serde_json::from_str::<serde_json::Value>(line) {
+                Ok(serde_json::Value::Array(items)) => items,
+                _ => continue,
+            }
+        } else {
+            match serde_json::from_str::<serde_json::Value>(line) {
+                Ok(value) => vec![value],
+                Err(_) => continue,
+            }
+        };
+        for object in objects {
+            if let Some(state) = object.get("State").and_then(|s| s.as_str()) {
+                return Some(state.to_string());
+            }
+            if let Some(status) = object.get("Status").and_then(|s| s.as_str()) {
+                return Some(status.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// The exited verdict over a compose ps state string: matches the machine
+/// form (`exited`) and the capitalized human form (`Exited (70) ...`) alike,
+/// and never `running`/`restarting`/`created`.
+fn state_is_exited(state: &str) -> bool {
+    state.to_ascii_lowercase().starts_with("exited")
+}
+
 /// The full podseq stack: Reth + the real `podseq` binary + a self-hosted
 /// Walrus daemon, talking public Sui and Walrus testnet. Bringing this up
 /// requires a funded Sui key so podseq can settle; without one the test that
@@ -780,9 +824,11 @@ volumes:
         read_toml_field(&path, section, key)
     }
 
-    /// Returns the podseq container's status, or `None` if `docker compose ps`
-    /// fails or the container is absent. Used to fail fast when podseq crashes
-    /// during startup instead of waiting out the full polling budget.
+    /// Returns the podseq container's machine state ("running"/"exited"/...),
+    /// or `None` if `docker compose ps` fails, the output parses to nothing,
+    /// or the container is absent. Used to fail fast when podseq crashes
+    /// during startup instead of waiting out the full polling budget, and by
+    /// the relayer-kill drill to observe the crash.
     fn podseq_state(&self) -> Option<String> {
         let out = std::process::Command::new("docker")
             .args([
@@ -803,35 +849,26 @@ volumes:
         if !out.status.success() {
             return None;
         }
-        // `docker compose ps --format json` emits one JSON object per line.
-        // Each has a "Status" field like "exited (1)" or "running".
-        let text = String::from_utf8_lossy(&out.stdout);
-        for line in text.lines() {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
-                if let Some(s) = v.get("Status").and_then(|s| s.as_str()) {
-                    return Some(s.to_string());
-                }
-            }
-        }
-        None
+        compose_ps_container_state(&String::from_utf8_lossy(&out.stdout))
     }
 
     /// True when the podseq container has stopped (exited). Lets the test bail
-    /// early with logs instead of polling for minutes after a startup crash.
+    /// early with logs instead of polling for minutes after a startup crash,
+    /// and lets the relayer-kill drill observe the injector's exit.
     pub fn podseq_exited(&self) -> bool {
-        self.podseq_state()
-            .map(|s| s.starts_with("exited"))
-            .unwrap_or(false)
+        self.podseq_state().is_some_and(|s| state_is_exited(&s))
     }
 
     /// Sets the podseq container's restart policy to `no` for the drill
-    /// window. Called AFTER the armed release confirms — by then the injector
-    /// has usually already exited the container (the relayer processes the
-    /// release within seconds), so this lists ALL container states (`-aq`):
-    /// plain `-q` sees only running containers and finds nothing. With the
-    /// policy pinned the container stays exited — the crash window stays
-    /// observable and the restarted relayer never re-persists the cursor
-    /// ahead of the replay. Manual stop/start still works; restore is
+    /// window. Called BEFORE the armed burn (the injector exits the process
+    /// within seconds of the release confirming, and with the compose
+    /// `unless-stopped` policy the auto-restart lands before any
+    /// post-exit update could) — so this lists ALL container states
+    /// (`-aq`): plain `-q` sees only running containers and, in the
+    /// seconds-wide gap where podseq may already have exited, finds nothing.
+    /// With the policy pinned the container stays exited — the crash window
+    /// stays observable and the restarted relayer never re-persists the
+    /// cursor ahead of the replay. Manual stop/start still works; restore is
     /// unnecessary because the harness tears the whole stack down after the
     /// drill.
     pub fn podseq_disable_restart(&self) -> Result<()> {
@@ -2558,5 +2595,72 @@ mod tests {
             super::carrier::carried_log_entry_matches(&no_data, &[0xde, 0xad, 0xbe, 0xef]),
             (false, true)
         );
+    }
+
+    // ---------- compose ps state parsing ----------
+
+    /// Docker-docs JSONL shape (compose >= 2.21): one object per line with
+    /// the machine `State` field and NO `Status` field at all. The 12-31 CI
+    /// run: the relayer-kill drill's exited poll read the absent `Status`
+    /// field forever while the container sat exited (exit 70) — the drill
+    /// bailed "did not crash" on a crashed process.
+    #[test]
+    fn compose_ps_state_reads_the_machine_state_field() {
+        let exited = r#"{"ID":"abc","Name":"p-podseq-1","Command":"/app/podseq","Project":"p","Service":"podseq","State":"exited","Health":"","ExitCode":70,"Publishers":null}"#;
+        let running = r#"{"ID":"def","Name":"p-podseq-1","Command":"/app/podseq","Project":"p","Service":"podseq","State":"running","Health":"","ExitCode":0,"Publishers":null}"#;
+        assert_eq!(
+            super::compose_ps_container_state(exited).as_deref(),
+            Some("exited")
+        );
+        assert_eq!(
+            super::compose_ps_container_state(running).as_deref(),
+            Some("running")
+        );
+        // First line wins.
+        let both = format!("{exited}\n{running}");
+        assert_eq!(
+            super::compose_ps_container_state(&both).as_deref(),
+            Some("exited")
+        );
+    }
+
+    /// compose < 2.21 emitted the whole report as one array on a single
+    /// line; some versions carry a human `Status` ("Exited (70) ...")
+    /// worth falling back to when `State` is absent.
+    #[test]
+    fn compose_ps_state_reads_legacy_array_and_status_forms() {
+        let array = r#"[{"State":"exited","ExitCode":70},{"State":"running","ExitCode":0}]"#;
+        assert_eq!(
+            super::compose_ps_container_state(array).as_deref(),
+            Some("exited")
+        );
+        let human = r#"{"Status":"Exited (70) 2 minutes ago"}"#;
+        assert_eq!(
+            super::compose_ps_container_state(human).as_deref(),
+            Some("Exited (70) 2 minutes ago")
+        );
+    }
+
+    /// Unparseable or field-less output reads as `None` — the caller keeps
+    /// polling instead of misreading a state it cannot see.
+    #[test]
+    fn compose_ps_state_returns_none_without_a_state_field() {
+        assert_eq!(super::compose_ps_container_state(""), None);
+        assert_eq!(super::compose_ps_container_state("docker: not found"), None);
+        assert_eq!(
+            super::compose_ps_container_state(r#"{"Name":"p-podseq-1"}"#),
+            None
+        );
+    }
+
+    /// The exited verdict matches the machine state and the capitalized
+    /// human form alike, and only exited — not restarting/running/created.
+    #[test]
+    fn state_is_exited_matches_machine_and_human_forms_only() {
+        assert!(super::state_is_exited("exited"));
+        assert!(super::state_is_exited("Exited (70) 2 minutes ago"));
+        assert!(!super::state_is_exited("running"));
+        assert!(!super::state_is_exited("restarting"));
+        assert!(!super::state_is_exited("created"));
     }
 }
