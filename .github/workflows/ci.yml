@@ -57,7 +57,11 @@ jobs:
       - name: Install cargo-llvm-cov and cargo-crap
         uses: taiki-e/install-action@v2
         with:
-          tool: cargo-llvm-cov,cargo-crap
+          # Pinned to the versions the local gate runs (the committed
+          # crap_baseline.json was generated with these). A floating latest
+          # once jumped 0.9.0 -> 0.13.0 and re-flagged ~49 fractional-delta
+          # rows on identical source; the pinned toolchain is the arbiter.
+          tool: cargo-llvm-cov@0.9.1,cargo-crap@0.9.0
 
       - name: Generate LCOV coverage
         run: cargo llvm-cov --workspace --exclude podseq-e2e --lcov --output-path lcov.info
