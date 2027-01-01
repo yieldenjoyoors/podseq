@@ -78,9 +78,9 @@ dependencies = [
 
 [[package]]
 name = "alloy-consensus-any"
-version = "2.8.0"
+version = "2.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a82eed402c003696b159cd62b8796891044502ab19a912ce785c21a75b1a94d"
+checksum = "08d5ff66dbb009850427ea9d917257a1e09b9dde56e683fb25db47cb20b1cdb8"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -194,9 +194,9 @@ dependencies = [
 
 [[package]]
 name = "alloy-json-rpc"
-version = "2.9.0"
+version = "2.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6022cf6aed6ec91fa71395dfb12b65056a6be3c9294f66ed64d74f0a6870ea0f"
+checksum = "f78d9baeaa53d64d97bfdd367db470a7c844c5ad5b217a3193e71b1dc6015888"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
@@ -209,9 +209,9 @@ dependencies = [
 
 [[package]]
 name = "alloy-network"
-version = "2.8.0"
+version = "2.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a296135f300a9368b196d9d4819bac9295c3ba9a0dbb3f07f3ca33d56f97456"
+checksum = "575dc90c623ac84b19d36f618b61894a7dcf137813ea8569617253648b12468c"
 dependencies = [
  "alloy-consensus",
  "alloy-consensus-any",
@@ -235,9 +235,9 @@ dependencies = [
 
 [[package]]
 name = "alloy-network-primitives"
-version = "2.8.0"
+version = "2.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1b7efc182067afd491514eb1186c4d30bb1a337472086b34976f9aec06601975"
+checksum = "c6f195beda235af0bbb1686132bd8ff052ffc28e4007cadd2fd6b4e005301425"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -298,9 +298,9 @@ dependencies = [
 
 [[package]]
 name = "alloy-rpc-types-any"
-version = "2.8.0"
+version = "2.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "89f71f997a66ee00102111d897710b3c327a6b8593946823b439f5a1754c894e"
+checksum = "8cac3cffa1382292a790fd468a2530b72de3b64edb5542347468cf2c769d1aad"
 dependencies = [
  "alloy-consensus-any",
  "alloy-network-primitives",
@@ -331,9 +331,9 @@ dependencies = [
 
 [[package]]
 name = "alloy-rpc-types-eth"
-version = "2.8.0"
+version = "2.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b06f0f2d6ba34e1a8baaa2467fe12ddf515f896adc467a5b8da5e8b0762432c"
+checksum = "860162bf93cebc9195bcec69027c3a8dc38aacbcda9cd1d5740855a4c7e938c6"
 dependencies = [
  "alloy-consensus",
  "alloy-consensus-any",
@@ -364,9 +364,9 @@ dependencies = [
 
 [[package]]
 name = "alloy-signer"
-version = "2.8.0"
+version = "2.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75026e10052da54084e54c49ff7fb4d26a235c8345bd051b088c796afbf2b158"
+checksum = "285b0c5493f6255dd3ab06c823b13dce010a5907b97e95916367cf2cd7884ddc"
 dependencies = [
  "alloy-primitives",
  "async-trait",
