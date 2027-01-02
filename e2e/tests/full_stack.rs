@@ -456,6 +456,22 @@ async fn full_stack_produces_settles_and_serves_blobs() -> Result<()> {
     .context("relayer-kill drill failed")?;
     println!("e2e: relayer crash recovered exactly once; settlement and fresh relay resumed");
 
+    // ---- Mint kill: crash inside the mint/persist window, restart, ----
+    // ---- recover by resyncing from the token's mint cursor           ----
+    run_mint_crash_drill(
+        &stack,
+        &http,
+        &rpc_url,
+        &sui_key,
+        sender,
+        &package_id,
+        &vault_id,
+        &registry_id,
+    )
+    .await
+    .context("mint-kill drill failed")?;
+    println!("e2e: mint crash recovered by cursor resync; settlement and fresh mint resumed");
+
     Ok(())
 }
 
@@ -1664,6 +1680,275 @@ async fn run_relayer_crash_drill(
         "recipient balance after the fresh release {after_fresh}; settlement resumed\n"
     ));
     let _ = write_evidence(&evidence_dir, "relayer-kill-drill.txt", &journal);
+
+    Ok(())
+}
+
+/// The mint-kill drill (K2, security review — bridge target): crash the
+/// enshrined relayer inside the mint/persist window on the running stack,
+/// then prove the restart recovers by resyncing from the token's on-chain
+/// mint cursor instead of re-sending the mint.
+///
+/// The injector (`PODSEQ_BRIDGE_CRASH_MINT_NONCE`, armed for deposit nonce 3
+/// in the rendered compose file) exits the process right after the L2 mint
+/// for the drill's deposit confirms, before the deposit cursor persists. The
+/// drill proves the crash was inside the window (the persisted deposit
+/// cursor still names the drill's nonce), disarms the injector by copying
+/// its own marker file into the stopped container (the relayer drill's
+/// marker must not pre-disarm this injector), restarts, and requires:
+///   - the replay to resync the cursor from `lastMintedDepositNonce`/
+///     `mintedAny` ("deposit already minted; syncing cursor" in the log),
+///     not re-send the mint,
+///   - the recipient's L2 token balance to stay at exactly-once,
+///   - the deposit cursor to advance past the drill's nonce,
+///   - settlement to resume on the restarted sequencer,
+///   - a fresh post-restart deposit to mint end to end.
+///
+/// The mint credits the deposit's L2 recipient (the genesis address on the
+/// predeploy token); its balance is cumulative across runs, so exactly-once
+/// for this window is the relative delta over the pre-drill balance.
+#[allow(clippy::too_many_arguments)] // test orchestrator threading the already-bound fixture handles
+async fn run_mint_crash_drill(
+    stack: &FullStack,
+    http: &reqwest::Client,
+    rpc_url: &str,
+    sui_key: &Ed25519PrivateKey,
+    sui_sender: SuiAddress,
+    package_id: &str,
+    vault_id: &str,
+    registry_id: &str,
+) -> Result<()> {
+    let evidence_dir = resolve_log_dir(stack.project_name());
+    let l2_recipient: [u8; 20] = GENESIS_ADDRESS.parse::<Address>()?.into();
+    let mut journal = String::new();
+
+    let l2_before = eth_balance_of(http, rpc_url, BRIDGE_TOKEN_PREDEPLOY, GENESIS_ADDRESS).await?;
+    println!("e2e: mint drill baseline L2 token balance = {l2_before}");
+
+    // Pin the container's restart policy to `no` BEFORE the armed deposit,
+    // same reasoning as the relayer drill: the injector exits the process
+    // within seconds of the mint confirming.
+    stack
+        .podseq_disable_restart()
+        .context("disabling the podseq restart policy for the mint drill window")?;
+
+    // Armed deposit: deposits 0-2 landed in the earlier legs, so this
+    // deposit's nonce is 3 — the injector's target. It funds the vault only;
+    // no burn follows, so the withdraw injector stays quiet.
+    sui_deposit(
+        sui_key,
+        sui_sender,
+        package_id,
+        vault_id,
+        l2_recipient,
+        BRIDGE_AMOUNT,
+    )
+    .await
+    .context("mint drill deposit failed")?;
+    println!("e2e: mint drill deposited {BRIDGE_AMOUNT} MIST on Sui (deposit nonce 3)");
+
+    // The armed mint must CONFIRM on L2 before the crash: the balance proof
+    // doubles as the exactly-once credit for this window.
+    wait_for_l2_balance(
+        http,
+        rpc_url,
+        BRIDGE_TOKEN_PREDEPLOY,
+        GENESIS_ADDRESS,
+        l2_before + BRIDGE_AMOUNT,
+        Duration::from_secs(180),
+    )
+    .await
+    .context("mint drill's armed mint not observed on L2")?;
+    println!(
+        "e2e: mint drill's mint confirmed on L2 ({} -> {})",
+        l2_before,
+        l2_before + BRIDGE_AMOUNT
+    );
+
+    // The injector exits the process; the container must die on its own.
+    let crash_deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        if stack.podseq_exited() {
+            break;
+        }
+        if Instant::now() >= crash_deadline {
+            stack.dump_logs();
+            bail!("podseq did not crash after the armed mint");
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    stack
+        .wait_for_log(
+            |line| line.contains("crashing the process for the mint-kill drill"),
+            Instant::now() + Duration::from_secs(30),
+        )
+        .await
+        .context("mint crash log line not found after the container exited")?;
+    println!("e2e: podseq crashed inside the mint window (exit observed, log line matched)");
+
+    // Window proof: the persisted deposit cursor must still name the drill's
+    // nonce, so the restart is forced to re-read the minted deposit.
+    let cursor_after_crash = evidence_dir.join("bridge_cursors_after_mint_crash.json");
+    stack
+        .copy_podseq_file_out("/app/data/bridge_cursors.json", &cursor_after_crash)
+        .context("copying the cursor file out of the crashed container")?;
+    let cursor: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&cursor_after_crash).context("reading the copied cursor file")?,
+    )
+    .context("cursor file does not parse")?;
+    let cursor_deposit = cursor
+        .get("next_deposit_nonce")
+        .and_then(|v| v.as_u64())
+        .context("cursor file has no next_deposit_nonce")?;
+    anyhow::ensure!(
+        cursor_deposit == 3,
+        "deposit cursor already advanced past the armed mint \
+         (next_deposit_nonce = {cursor_deposit}, expected 3): \
+         the crash was not inside the mint/persist window"
+    );
+
+    // Exactly-once on-chain state after the crash: this window's mint
+    // credited the recipient exactly once over its pre-drill balance.
+    let minted_now = eth_balance_of(http, rpc_url, BRIDGE_TOKEN_PREDEPLOY, GENESIS_ADDRESS).await?;
+    anyhow::ensure!(
+        minted_now == l2_before + BRIDGE_AMOUNT,
+        "armed mint credited {minted_now}, expected {} (baseline {l2_before})",
+        l2_before + BRIDGE_AMOUNT
+    );
+    println!(
+        "e2e: window proven (cursor at deposit {cursor_deposit} < next expected 4); \
+         mint credited exactly once ({l2_before} -> {minted_now})"
+    );
+    journal.push_str(&format!(
+        "deposit cursor after crash {cursor_deposit} (mint nonce 3 unpersisted: \
+         window proven); L2 balance {l2_before} -> {minted_now} (exactly once)\n"
+    ));
+
+    // Disarm the mint injector inside the stopped container with ITS OWN
+    // marker (the relayer drill's marker disarms only its injector), then
+    // restart. The restart is the operator action; the marker keeps the
+    // replay mint from crashing too.
+    let marker = evidence_dir.join("bridge_drill_disarm_mint");
+    std::fs::write(&marker, b"disarmed").context("writing the mint disarm marker")?;
+    stack
+        .copy_podseq_file_in(&marker, "/app/data/bridge_drill_disarm_mint")
+        .context("disarming the mint injector in the stopped container")?;
+    stack.start_sequencer().await.context("restarting podseq")?;
+    stack
+        .wait_for_log(
+            |line| line.contains("bridge relayer started"),
+            Instant::now() + Duration::from_secs(240),
+        )
+        .await
+        .context("relayer did not come back after the restart")?;
+    println!("e2e: podseq restarted; relayer reloading");
+
+    // The replay pass must resync the cursor past the armed mint WITHOUT
+    // re-sending: the deposit cursor advances to 4 and the resync log line
+    // names the guard branch.
+    let replay_deadline = Instant::now() + Duration::from_secs(300);
+    let cursor_after_replay;
+    loop {
+        let file = evidence_dir.join("bridge_cursors_after_mint_replay.json");
+        match stack.copy_podseq_file_out("/app/data/bridge_cursors.json", &file) {
+            Ok(()) => {
+                if let Ok(parsed) =
+                    serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&file)?)
+                {
+                    if let Some(nonce) = parsed.get("next_deposit_nonce").and_then(|v| v.as_u64()) {
+                        if nonce > 3 {
+                            cursor_after_replay = nonce;
+                            break;
+                        }
+                    }
+                }
+            }
+            Err(e) => eprintln!("e2e: cursor read retrying: {e}"),
+        }
+        if Instant::now() >= replay_deadline {
+            stack.dump_logs();
+            bail!("deposit cursor never advanced past the armed mint after the restart");
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+    stack
+        .wait_for_log(
+            |line| line.contains("deposit already minted; syncing cursor"),
+            Instant::now() + Duration::from_secs(30),
+        )
+        .await
+        .context("restart re-sent the mint instead of resyncing: no resync log line")?;
+    println!(
+        "e2e: replay resynced the deposit cursor (next_deposit_nonce = {cursor_after_replay})"
+    );
+
+    // Exactly-once held through the restart: no re-sent mint landed.
+    let after_replay =
+        eth_balance_of(http, rpc_url, BRIDGE_TOKEN_PREDEPLOY, GENESIS_ADDRESS).await?;
+    anyhow::ensure!(
+        after_replay == l2_before + BRIDGE_AMOUNT,
+        "double mint after the restart: L2 balance {after_replay} != {}",
+        l2_before + BRIDGE_AMOUNT
+    );
+    println!("e2e: replay did not re-send the mint; exactly-once held through the restart");
+    journal.push_str(&format!(
+        "cursor after replay {cursor_after_replay}; resync log matched; \
+         L2 balance after replay {after_replay} (exactly once through the restart)\n"
+    ));
+
+    // Settlement resumed on the restarted sequencer.
+    let height_at_restart = sui_query_retrying(|| async {
+        latest_height(SUI_RPC, registry_id)
+            .await
+            .map_err(anyhow::Error::from)
+    })
+    .await?;
+    let settle_deadline = Instant::now() + Duration::from_secs(300);
+    loop {
+        let height = sui_query_retrying(|| async {
+            latest_height(SUI_RPC, registry_id)
+                .await
+                .map_err(anyhow::Error::from)
+        })
+        .await?;
+        if height > height_at_restart {
+            println!("e2e: settlement resumed on the restarted sequencer (height {height})");
+            break;
+        }
+        if Instant::now() >= settle_deadline {
+            stack.dump_logs();
+            bail!("settlement did not resume after the restart (stuck at {height_at_restart})");
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+
+    // Fresh relay post-restart: deposit 4 mints end to end.
+    sui_deposit(
+        sui_key,
+        sui_sender,
+        package_id,
+        vault_id,
+        l2_recipient,
+        BRIDGE_AMOUNT,
+    )
+    .await
+    .context("post-restart mint drill deposit failed")?;
+    wait_for_l2_balance(
+        http,
+        rpc_url,
+        BRIDGE_TOKEN_PREDEPLOY,
+        GENESIS_ADDRESS,
+        l2_before + 2 * BRIDGE_AMOUNT,
+        Duration::from_secs(180),
+    )
+    .await
+    .context("post-restart mint not observed on L2")?;
+    println!("e2e: fresh deposit minted end to end after the recovery");
+    journal.push_str(&format!(
+        "L2 balance after the fresh deposit {}; settlement resumed\n",
+        l2_before + 2 * BRIDGE_AMOUNT
+    ));
+    let _ = write_evidence(&evidence_dir, "mint-kill-drill.txt", &journal);
 
     Ok(())
 }

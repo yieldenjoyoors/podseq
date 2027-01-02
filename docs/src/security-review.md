@@ -168,7 +168,16 @@ persists, then requires the restarted relayer to replay the release as a
 balance stay at exactly-once — advance the cursor past the burn log,
 resume settlement, and relay a fresh withdrawal end to end. The drill
 lives in the full-stack test (`e2e/tests/full_stack.rs`), riding every
-scheduled run; lifting it into the soak cadence is a follow-up.
+scheduled run; lifting it into the soak cadence is a follow-up. The
+mint/persist interleaving is drilled the same way (queued branch): a second
+injector (`PODSEQ_BRIDGE_CRASH_MINT_NONCE`, its own disarm marker so the
+two drills cannot silence each other) exits the process after an L2 mint
+confirms but before the deposit cursor persists, and the restarted relayer
+must resync the deposit cursor from the token's on-chain mint cursor — the
+"deposit already minted; syncing cursor" branch — instead of re-sending:
+the recipient's L2 balance and the token's `lastMintedDepositNonce` stay at
+exactly-once, the deposit cursor advances past the armed nonce, settlement
+resumes, and a fresh deposit mints end to end.
 
 ### Exit queue (the escape path)
 
@@ -423,12 +432,12 @@ and the mainnet plan:
   procedure must pin the CLI release to the network's protocol version.
 - The bridge vault's crash-recovery interleavings (double-release
   idempotency, cursor desync) are unit-tested, including the cursor file's
-  torn-write recovery and the release replay window; the live drill now
-  covers the release/persist window itself (2026-12-31, see the bridge
-  surface), riding every scheduled run. Not yet drilled: a kill between
-  the L2 mint confirmation and the deposit cursor persist — the mint-side
-  replay guard (`lastMintedDepositNonce`) makes the restart resync instead
-  of re-sending, unit-tested only.
+  torn-write recovery and the release replay window; live drills now cover
+  both persist windows on the running stack, riding every scheduled run:
+  the release/persist kill (2026-12-31, see the bridge surface) and the
+  mint/persist kill (a crash between the L2 mint confirmation and the
+  deposit cursor persist, where the restart must resync from the token's
+  `lastMintedDepositNonce`/`mintedAny` instead of re-sending).
 - The rotation and inclusion-window widening timelock staging paths are
   fuzzed and unit-tested; only the immediate narrowing is drilled live.
 

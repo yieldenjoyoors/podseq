@@ -64,15 +64,39 @@ const CRASH_WITHDRAW_NONCE_ENV: &str = "PODSEQ_BRIDGE_CRASH_WITHDRAW_NONCE";
 /// replay release runs to completion instead of crashing again.
 const CRASH_DISARM_MARKER: &str = "bridge_drill_disarm";
 
+/// Env var the mint-kill drill sets to arm the fault injector: when it parses
+/// as the Sui deposit nonce currently being minted, the process exits after
+/// the L2 mint confirms but before the deposit cursor persists — the exact
+/// crash interleaving the restart must resync from.
+const CRASH_MINT_NONCE_ENV: &str = "PODSEQ_BRIDGE_CRASH_MINT_NONCE";
+
+/// Marker file that disarms the mint injector. Deliberately distinct from
+/// [`CRASH_DISARM_MARKER`]: the two drills run in one stack session, and a
+/// shared marker would let the first drill's disarm silence the second
+/// drill's injector from process start.
+const CRASH_MINT_DISARM_MARKER: &str = "bridge_drill_disarm_mint";
+
 /// Parses the drill's crash target from its env value. Anything but an
 /// unsigned decimal leaves the injector unarmed.
 fn parse_crash_withdraw_nonce(raw: Option<&str>) -> Option<u64> {
     raw.and_then(|s| s.trim().parse().ok())
 }
 
+/// Parses the mint drill's crash target from its env value. Same rule as
+/// [`parse_crash_withdraw_nonce`].
+fn parse_crash_mint_nonce(raw: Option<&str>) -> Option<u64> {
+    raw.and_then(|s| s.trim().parse().ok())
+}
+
 /// The crash decision: only an armed, matching nonce inside the release
 /// window, and only while the drill has not disarmed the injector.
 fn should_crash_in_release_window(target: Option<u64>, nonce: u64, disarmed: bool) -> bool {
+    target == Some(nonce) && !disarmed
+}
+
+/// The mint drill's crash decision: only an armed, matching deposit nonce
+/// inside the mint/persist window, and only while not disarmed.
+fn should_crash_in_mint_window(target: Option<u64>, nonce: u64, disarmed: bool) -> bool {
     target == Some(nonce) && !disarmed
 }
 
@@ -190,6 +214,9 @@ pub struct BridgeRelayer {
     /// Relayer-kill drill: the L2 burn nonce whose release crashes the
     /// process inside the release/persist window (`None` = unarmed).
     crash_on_withdraw_nonce: Option<u64>,
+    /// Mint-kill drill: the Sui deposit nonce whose mint crashes the process
+    /// inside the mint/persist window (`None` = unarmed).
+    crash_on_mint_nonce: Option<u64>,
     metrics: Arc<crate::metrics::PodseqMetrics>,
     /// The active-package pointer follower; `None` keeps the configured
     /// package id (follow disabled or an id missing).
@@ -290,6 +317,22 @@ impl BridgeRelayer {
             (None, _) => {}
         }
 
+        let mint_crash_raw = std::env::var(CRASH_MINT_NONCE_ENV).ok();
+        let crash_on_mint_nonce = parse_crash_mint_nonce(mint_crash_raw.as_deref());
+        match (&mint_crash_raw, crash_on_mint_nonce) {
+            (Some(_), Some(nonce)) => info!(
+                nonce,
+                env = CRASH_MINT_NONCE_ENV,
+                "bridge: mint-kill drill injector armed"
+            ),
+            (Some(raw), None) => warn!(
+                value = raw,
+                env = CRASH_MINT_NONCE_ENV,
+                "bridge: drill env var is not a u64; injector left unarmed"
+            ),
+            (None, _) => {}
+        }
+
         Ok(Self {
             http,
             sui_rpc: sui_rpc.to_string(),
@@ -307,6 +350,7 @@ impl BridgeRelayer {
             cursors: Arc::new(Mutex::new(cursors)),
             cursors_path,
             crash_on_withdraw_nonce,
+            crash_on_mint_nonce,
             metrics,
             pointer_follow,
         })
@@ -413,14 +457,39 @@ impl BridgeRelayer {
                     let (minted_any, last_minted) = eth_mint_cursor(http, &self.l2_rpc, token)
                         .await
                         .unwrap_or((false, 0));
-                    if minted_any && last_minted >= nonce {
+                    if !minted_any || last_minted < nonce {
+                        if let Err(e) = self
+                            .mint_on_l2(http, token, nonce, &rec.recipient_l2, rec.amount)
+                            .await
+                        {
+                            warn!(error = %e, nonce, "bridge: mint failed; will retry next pass");
+                            return Ok(());
+                        }
+                        // Mint-kill drill seam: crash exactly inside the
+                        // mint/persist window (mint confirmed on L2, deposit
+                        // cursor not yet persisted) so a restart must re-read
+                        // this deposit and resync the cursor from the token's
+                        // mint cursor instead of re-sending. Disarmed by its
+                        // own marker file, which the drill copies into the
+                        // stopped container before restarting.
+                        if should_crash_in_mint_window(
+                            self.crash_on_mint_nonce,
+                            nonce,
+                            self.cursors_path
+                                .parent()
+                                .unwrap_or(Path::new("."))
+                                .join(CRASH_MINT_DISARM_MARKER)
+                                .exists(),
+                        ) {
+                            warn!(
+                                nonce,
+                                "bridge drill: mint confirmed with the cursor unpersisted; \
+                                 crashing the process for the mint-kill drill"
+                            );
+                            std::process::exit(70);
+                        }
+                    } else {
                         debug!(nonce, "bridge: deposit already minted; syncing cursor");
-                    } else if let Err(e) = self
-                        .mint_on_l2(http, token, nonce, &rec.recipient_l2, rec.amount)
-                        .await
-                    {
-                        warn!(error = %e, nonce, "bridge: mint failed; will retry next pass");
-                        return Ok(());
                     }
                     let mut c = self.cursors.lock().await;
                     c.next_deposit_nonce = nonce + 1;
@@ -1901,6 +1970,34 @@ mod tests {
         assert!(!should_crash_in_release_window(armed, 3, false));
         // Unarmed injector never fires.
         assert!(!should_crash_in_release_window(None, 2, false));
+    }
+
+    // ---------- mint-kill drill fault injector ----------
+
+    #[test]
+    fn mint_crash_nonce_parse_accepts_only_unsigned_decimal() {
+        assert_eq!(parse_crash_mint_nonce(None), None);
+        assert_eq!(parse_crash_mint_nonce(Some("3")), Some(3));
+        assert_eq!(parse_crash_mint_nonce(Some(" 4 ")), Some(4));
+        assert_eq!(parse_crash_mint_nonce(Some("")), None);
+        assert_eq!(parse_crash_mint_nonce(Some("abc")), None);
+        assert_eq!(parse_crash_mint_nonce(Some("-1")), None);
+        // u64 overflow must not panic into Some.
+        assert_eq!(parse_crash_mint_nonce(Some("18446744073709551616")), None);
+    }
+
+    #[test]
+    fn mint_crash_window_gate_fires_only_armed_matching_and_not_disarmed() {
+        let armed = Some(3);
+        assert!(should_crash_in_mint_window(armed, 3, false));
+        // Disarmed: the restart's replay mint must resync and run to
+        // completion instead of crashing again.
+        assert!(!should_crash_in_mint_window(armed, 3, true));
+        // Other deposit nonces mint normally.
+        assert!(!should_crash_in_mint_window(armed, 2, false));
+        assert!(!should_crash_in_mint_window(armed, 4, false));
+        // Unarmed injector never fires.
+        assert!(!should_crash_in_mint_window(None, 3, false));
     }
 
     // ---------- cursor persistence crash windows ----------
