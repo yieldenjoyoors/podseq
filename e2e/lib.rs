@@ -623,6 +623,11 @@ l2_carrier_key_path = "/secrets/relayer.key"
       # burn with this nonce releases. Bridge.sol counts withdrawals from 1,
       # so the round trip's first burn is nonce 1 and the drill's is nonce 2.
       PODSEQ_BRIDGE_CRASH_WITHDRAW_NONCE: "2"
+      # Mint-kill drill: crash inside the mint/persist window when the deposit
+      # with this nonce mints. The vault's deposit_nonce counts from 0 and the
+      # deposits before the mint drill are the round trip's (0) and the
+      # relayer-kill drill's (1, 2), so the mint drill's armed deposit is 3.
+      PODSEQ_BRIDGE_CRASH_MINT_NONCE: "3"
     volumes:
       - ./jwt.hex:/jwt/jwt.hex:ro,z
       - ./secrets:/secrets:ro,z

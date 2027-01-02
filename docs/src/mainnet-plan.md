@@ -187,27 +187,36 @@ written note in this file.
       `security-review.md`'s custody surface. Next review targets: the
       relayer-kill drill (open on the bridge target) and the
       settlement/inbox deadline arithmetic.
-      Third chunk landed 2026-12-31 (queued branch, first scheduled run
-      pending): the relayer-kill drill — the bridge target's named open
-      item. A fault injector crashes the process after a Sui release
-      confirms but before the relayer's withdrawal cursor persists, and the
-      drill requires the restart to replay the release as a
-      `processed_withdrawals` no-op (exactly-once balances and nonce),
-      advance the cursor past the burn log, resume settlement, and relay a
-      fresh withdrawal — the crash interleaving that was previously
-      unit-tested only as replayed halves.
-      Fourth chunk landed 2027-01-01 (queued branch): the
-      settlement/inbox deadline arithmetic. A narrowing left decreasing
-      deadlines behind its boundary — an entry submitted under the old
-      wider window outlived the deadlines of the entries behind it, and
-      every oldest-only deadline consumer (the settle abort, the
-      exit-queue unlock, the full-node verdict) read the boundary entry
-      and saw nothing expiring. Fixed by capping pending deadlines at
+      Third chunk landed 2026-12-31, on main as `50117e5`: the relayer-kill
+      drill — the bridge target's named open item. A fault injector crashes
+      the process after a Sui release confirms but before the relayer's
+      withdrawal cursor persists, and the drill requires the restart to
+      replay the release as a `processed_withdrawals` no-op (exactly-once
+      balances and nonce), advance the cursor past the burn log, resume
+      settlement, and relay a fresh withdrawal — the crash interleaving that
+      was previously unit-tested only as replayed halves. Its acceptance
+      scheduled run is 53150130656 (2027-01-01, `50117e5`): green
+      job-for-job including the full-stack leg.
+      Fourth chunk landed 2027-01-01, on main as `00cdb68` (+ the coverage
+      toolchain pin `0ae540a`): the settlement/inbox deadline arithmetic. A
+      narrowing left decreasing deadlines behind its boundary — an entry
+      submitted under the old wider window outlived the deadlines of the
+      entries behind it, and every oldest-only deadline consumer (the settle
+      abort, the exit-queue unlock, the full-node verdict) read the boundary
+      entry and saw nothing expiring. Fixed by capping pending deadlines at
       the narrowed window (`inbox::cap_pending_deadlines`); the
       submit-time-deadline guarantee is reversed deliberately, with the
       reasoning in `security-review.md`'s settlement surface.
-      Remaining review targets: the mint-side crash window and the
-      exit-queue payout authorization seam.
+      Fifth chunk (queued branch): the mint-side crash window — the bridge
+      target's other named item. A fault injector crashes the process after
+      an L2 mint confirms but before the relayer's deposit cursor persists,
+      and the drill requires the restart to resync the deposit cursor from
+      the token's on-chain mint cursor (`lastMintedDepositNonce`/`mintedAny`,
+      the "deposit already minted; syncing cursor" log branch) instead of
+      re-sending the mint: the recipient's L2 balance stays at exactly-once,
+      the deposit cursor advances past the armed nonce, settlement resumes,
+      and a fresh deposit mints end to end.
+      Remaining review target: the exit-queue payout authorization seam.
 - [ ] Sui mainnet package deployment procedure written and rehearsed on
       testnet: settlement, bridge, rotation — including the upgrade-cap
       custody handoff.
