@@ -187,6 +187,15 @@ written note in this file.
       `security-review.md`'s custody surface. Next review targets: the
       relayer-kill drill (open on the bridge target) and the
       settlement/inbox deadline arithmetic.
+      Third chunk landed 2026-12-31 (queued branch, first scheduled run
+      pending): the relayer-kill drill — the bridge target's named open
+      item. A fault injector crashes the process after a Sui release
+      confirms but before the relayer's withdrawal cursor persists, and the
+      drill requires the restart to replay the release as a
+      `processed_withdrawals` no-op (exactly-once balances and nonce),
+      advance the cursor past the burn log, resume settlement, and relay a
+      fresh withdrawal — the crash interleaving that was previously
+      unit-tested only as replayed halves.
       Fourth chunk landed 2027-01-01 (queued branch): the
       settlement/inbox deadline arithmetic. A narrowing left decreasing
       deadlines behind its boundary — an entry submitted under the old
@@ -199,17 +208,6 @@ written note in this file.
       reasoning in `security-review.md`'s settlement surface.
       Remaining review targets: the mint-side crash window and the
       exit-queue payout authorization seam.
-      Third chunk landed 2026-12-31 (queued branch, first scheduled run
-      pending): the relayer-kill drill — the bridge target's named open
-      item. A fault injector crashes the process after a Sui release
-      confirms but before the relayer's withdrawal cursor persists, and the
-      drill requires the restart to replay the release as a
-      `processed_withdrawals` no-op (exactly-once balances and nonce),
-      advance the cursor past the burn log, resume settlement, and relay a
-      fresh withdrawal — the crash interleaving that was previously
-      unit-tested only as replayed halves. Remaining review targets: the
-      settlement/inbox deadline arithmetic, the mint-side crash window, and
-      the exit-queue payout authorization seam.
 - [ ] Sui mainnet package deployment procedure written and rehearsed on
       testnet: settlement, bridge, rotation — including the upgrade-cap
       custody handoff.
