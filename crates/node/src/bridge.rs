@@ -462,6 +462,31 @@ impl BridgeRelayer {
                             .mint_on_l2(http, token, nonce, &rec.recipient_l2, rec.amount)
                             .await
                         {
+                            // The send can be rejected while the transaction
+                            // still lands (the L2 RPC returns an error after
+                            // acceptance — seen live 2027-01-02: the mint
+                            // confirmed while the pass logged a send error).
+                            // The mint's fate is ambiguous, which is exactly
+                            // the crash window the drill rehearses: fire the
+                            // injector here too; the restart resyncs from the
+                            // token's mint cursor either way.
+                            if should_crash_in_mint_window(
+                                self.crash_on_mint_nonce,
+                                nonce,
+                                self.cursors_path
+                                    .parent()
+                                    .unwrap_or(Path::new("."))
+                                    .join(CRASH_MINT_DISARM_MARKER)
+                                    .exists(),
+                            ) {
+                                warn!(
+                                    nonce,
+                                    "bridge drill: mint send errored with the cursor \
+                                     unpersisted; crashing the process for the \
+                                     mint-kill drill"
+                                );
+                                std::process::exit(70);
+                            }
                             warn!(error = %e, nonce, "bridge: mint failed; will retry next pass");
                             return Ok(());
                         }
